@@ -1,6 +1,6 @@
 [project]
 name = "fleetslice"
-version = "0.2.0"
+version = "0.3.0"
 description = "Send sliced files to 3D printers of different brands"
 readme = "README.md"
 requires-python = ">=3.11"
