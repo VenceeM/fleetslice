@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Fleetslice
+Comment=Slice and run several 3D printers
+Exec=fleetslice-gui %F
+Icon=fleetslice
+Categories=Graphics;3DGraphics;Engineering;
+Terminal=false

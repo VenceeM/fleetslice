@@ -54,6 +54,10 @@ class Chrome:
         self.flat_action.setCheckable(True)
         self.paint_action = self._action("Paint toolheads", self.toggle_paint, "P")
         self.paint_action.setCheckable(True)
+        self.cut_action = self._action("Cut object…", self.cut_object, "C")
+        self.settings_action = self._action(
+            "Object settings…", self.object_settings, "O"
+        )
         self.escape_action = self._action("Cancel / deselect", self.escape, "Esc")
         self.view_action = self._action("Reset view", self.view.reset_camera, "0")
         self.top_action = self._action("Top view", self.view.top_view, "7")
@@ -127,6 +131,7 @@ class Chrome:
             self._tool(self.arrange_action, "Arrange"),
             self._tool(self.flat_action, "Lay flat"),
             self._tool(self.paint_action, "Paint"),
+            self._tool(self.cut_action, "Cut"),
             self._tool(self.duplicate_action, "Duplicate"),
             self._tool(self.delete_action, "Delete"),
         ]

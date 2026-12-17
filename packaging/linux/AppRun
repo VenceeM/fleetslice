@@ -1,0 +1,8 @@
+#!/bin/sh
+# `Fleetslice.AppImage` opens the window; `Fleetslice.AppImage cli ...` is the command line.
+HERE=$(dirname "$(readlink -f "$0")")
+if [ "$1" = "cli" ]; then
+    shift
+    exec "$HERE/app/fleetslice" "$@"
+fi
+exec "$HERE/app/fleetslice-gui" "$@"

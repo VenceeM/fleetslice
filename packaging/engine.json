@@ -1,0 +1,27 @@
+{
+  "version": "2.4.2",
+  "commit": "e8f1aa06d6881c87083fcb79c674479dae22b6a7",
+  "base_url": "https://github.com/Snapmaker/OrcaSlicer/releases/download/v2.4.2/",
+  "assets": {
+    "linux": {
+      "name": "Snapmaker_Orca_Linux_ubuntu_2404_V2.4.2.AppImage",
+      "sha256": "aa0a0fd603f8070911edd6346dafc388daf75e1d3fe08cff8f8c910e36f07b58"
+    },
+    "macos": {
+      "name": "Snapmaker_Orca_Mac_universal_V2.4.2.dmg",
+      "sha256": "4fcac3352090892a7f7c497483843dd60675bfdd9d51a04371ece1ef60d79549"
+    },
+    "windows": {
+      "name": "Snapmaker_Orca_Windows_V2.4.2_portable.zip",
+      "sha256": "a688de4c12daa38c53f3d9715853c5a4cf9b686db93a984fc877855f895cfe25"
+    }
+  },
+  "appimagetool": {
+    "url": "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage",
+    "sha256": "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+  },
+  "appimage_runtime": {
+    "url": "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64",
+    "sha256": "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+  }
+}

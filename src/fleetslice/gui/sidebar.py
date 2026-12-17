@@ -1,29 +1,27 @@
 """Printer, filament and process settings, like the left column of Orca."""
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QCheckBox,
     QColorDialog,
     QComboBox,
     QFormLayout,
     QHBoxLayout,
     QInputDialog,
-    QLabel,
     QMessageBox,
     QPushButton,
-    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from fleetslice import engine, presets, scene
+from fleetslice import checks, engine, presets, schema
 from fleetslice.gui import theme
-from fleetslice.gui.widgets import button, combo, heading, hint, scrolling, swatch_style
+from fleetslice.gui.dialogs import FilamentDialog
+from fleetslice.gui.settings_panel import SettingsPanel
+from fleetslice.gui.widgets import button, combo, heading, hint, swatch_style
 
 DEFAULT_PRINTER = "Snapmaker U1 (0.4 nozzle)"
 DEFAULT_PROCESS = "0.20mm Standard"
@@ -31,73 +29,26 @@ DEFAULT_FILAMENT = "Generic PLA @U1"
 PLATES = ("Textured PEI Plate", "High Temp Plate", "Cool Plate", "Engineering Plate")
 
 
-@dataclass(frozen=True)
-class Field:
-    tab: str
-    key: str  # process setting
-    label: str
-    default: str
-    choices: tuple[tuple[str, str], ...] = ()  # shown text and value
-    percent: bool = False
-    flag: bool = False
-    limits: tuple[int, int] | None = None
-    suffix: str = ""
-
-
-def _same(*values: str) -> tuple[tuple[str, str], ...]:
-    return tuple((value.capitalize(), value) for value in values)
-
-
-_HEADS = tuple((f"Toolhead {n}", str(n)) for n in range(1, scene.TOOLHEADS + 1))
-
-FIELDS = (
-    Field("Strength", "wall_loops", "Wall loops", "2"),
-    Field("Strength", "top_shell_layers", "Top layers", "5"),
-    Field("Strength", "bottom_shell_layers", "Bottom layers", "3"),
-    Field("Strength", "sparse_infill_density", "Infill", "15%", percent=True),
-    Field("Strength", "sparse_infill_pattern", "Pattern", "grid", _same(
-        "grid", "gyroid", "cubic", "adaptivecubic", "crosshatch", "honeycomb", "lightning",
-        "line", "rectilinear", "triangles",
-    )),
-    Field("Support", "enable_support", "Support", "0", flag=True),
-    Field("Support", "support_type", "Type", "tree(auto)", (
-        ("Tree (auto)", "tree(auto)"), ("Normal (auto)", "normal(auto)"),
-    )),
-    Field("Support", "support_threshold_angle", "Threshold angle", "30", limits=(1, 90),
-          suffix="°"),
-    Field("Support", "support_filament", "Body toolhead", "0",
-          (("Whichever is loaded", "0"), *_HEADS)),
-    Field("Support", "support_interface_filament", "Interface toolhead", "0",
-          (("Same as body", "0"), *_HEADS)),
-    Field("Others", "brim_type", "Brim", "auto_brim", (
-        ("Auto", "auto_brim"), ("Outer only", "outer_only"), ("Inner only", "inner_only"),
-        ("Outer and inner", "outer_and_inner"), ("None", "no_brim"),
-    )),
-    Field("Others", "enable_prime_tower", "Prime tower", "1", flag=True),
-)
-
-
-# Settings without a widget that a warning's fix may change. Nothing else is taken from a
-# preset or project file: the engine would accept any setting, including custom G-code.
-_EXTRA_LIMITS = {"brim_width": (0.0, 100.0)}
 # What engine.Support chooses from the materials once an interface toolhead is picked.
 _FROM_MATERIALS = (
     "support_top_z_distance", "support_bottom_z_distance", "support_interface_spacing",
     "support_interface_pattern", "independent_support_layer_height",
 )
+_SUPPORT_HEADS = ("support_filament", "support_interface_filament")
 
 
 class Sidebar(QWidget):
     changed = Signal()  # any setting that affects the G-code
     printer_changed = Signal()
+    notice = Signal(str)  # something the user should be told
 
     def __init__(self) -> None:
         super().__init__()
-        self.setFixedWidth(330)
+        self.setFixedWidth(400)
         self.profiles: engine.Profiles | None = None
         self.colours = list(theme.FILAMENT_COLOURS)
-        self._base: dict[str, str] = {}  # the process preset's own values
-        self._extra: dict[str, str] = {}  # changed settings that have no widget
+        self.filament_overrides: list[dict[str, str]] = [{} for _ in self.colours]
+        self._hidden: dict[str, str] = {}  # changed settings that have no widget
         self._loading = False
         self.default_toolhead = 1
         # Set by the window: the toolheads the objects print with.
@@ -128,6 +79,7 @@ class Sidebar(QWidget):
 
         layout.addWidget(heading("Filament"))
         self.swatches: list[QPushButton] = []
+        self.tune: list[QPushButton] = []
         self.filaments: list[QComboBox] = []
         for index in range(len(self.colours)):
             swatch = button(str(index + 1), lambda i=index: self._choose_colour(i))
@@ -138,39 +90,37 @@ class Sidebar(QWidget):
             row = QHBoxLayout()
             row.addWidget(swatch)
             row.addWidget(self.filaments[-1], 1)
+            tune = button("⚙", lambda i=index: self.tune_filament(i))
+            tune.setFixedWidth(34)
+            self.tune.append(tune)
+            row.addWidget(tune)
             layout.addLayout(row)
 
         process_page = QWidget()
         column = QVBoxLayout(process_page)
-        column.setContentsMargins(0, 6, 0, 0)
+        column.setContentsMargins(6, 6, 2, 4)
         self.process = combo()
         column.addWidget(self.process)
-        self.fields: dict[str, QWidget] = {}
-        self._labels: dict[str, QLabel] = {}
-        groups = QTabWidget()
-        groups.setDocumentMode(True)
-        forms: dict[str, QFormLayout] = {}
-        for spec in FIELDS:
-            if spec.tab not in forms:
-                page = QWidget()
-                forms[spec.tab] = QFormLayout(page)
-                groups.addTab(page, spec.tab)
-            widget = self._make(spec)
-            label = QLabel(spec.label)
-            self.fields[spec.key], self._labels[spec.key] = widget, label
-            forms[spec.tab].addRow(label, widget)
+        self.panel = SettingsPanel(schema.PROCESS, schema.TABS)
+        # Left alone these follow the materials, so choosing the preset's number is a choice.
+        self.panel.pinned = set(_FROM_MATERIALS)
+        self.fields: dict[str, QWidget] = {
+            key: row.editor for key, row in self.panel.rows.items()
+        }
+        self.panel.changed.connect(self._edited)
+        for key in _SUPPORT_HEADS:
+            self.fields[key].activated.connect(lambda _: self._support_toolhead_chosen())
+        column.addWidget(self.panel, 1)
         self.support_note = hint()
-        forms["Support"].addRow(self.support_note)
-        column.addWidget(groups)
+        column.addWidget(self.support_note)
         self.extra_label = hint()
         column.addWidget(self.extra_label)
-        self.reset_button = button("Reset to preset", self.load_process)
+        self.reset_button = button("Reset all to preset", self.load_process)
         column.addWidget(self.reset_button)
-        column.addStretch()
 
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
-        self.tabs.addTab(scrolling(process_page), "Process")
+        self.tabs.addTab(process_page, "Process")
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -179,55 +129,19 @@ class Sidebar(QWidget):
 
         self.printer.currentTextChanged.connect(lambda _: self._load_printer())
         self.process.currentTextChanged.connect(lambda _: self.load_process())
-        for box in (self.plate, *self.filaments):
-            box.currentTextChanged.connect(lambda _: self._edited())
+        self.plate.currentTextChanged.connect(lambda _: self._edited())
+        for index, box in enumerate(self.filaments):
+            box.currentTextChanged.connect(lambda _, i=index: self._filament_changed(i))
         for index in range(len(self.colours)):
             self._paint(index)
         self._refresh_presets()
         self._mark()
 
-    def _make(self, spec: Field) -> QWidget:
-        if spec.flag:
-            widget = QCheckBox("Enable")
-            widget.toggled.connect(lambda _: self._edited())
-        elif spec.choices:
-            widget = combo()
-            for text, value in spec.choices:
-                widget.addItem(text, value)
-            widget.currentIndexChanged.connect(lambda _: self._edited())
-            if spec.key in ("support_filament", "support_interface_filament"):
-                widget.activated.connect(lambda _: self._support_toolhead_chosen())
-        else:
-            low, high = spec.limits or (0, 100 if spec.percent else 50)
-            widget = QSpinBox(minimum=low, maximum=high)
-            widget.setSuffix(" %" if spec.percent else spec.suffix)
-            widget.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
-            widget.valueChanged.connect(lambda _: self._edited())
-        return widget
-
-    def _get(self, spec: Field) -> str:
-        widget = self.fields[spec.key]
-        if spec.flag:
-            return "1" if widget.isChecked() else "0"
-        if spec.choices:
-            return str(widget.currentData())
-        return f"{widget.value()}%" if spec.percent else str(widget.value())
-
-    def _set(self, spec: Field, value: str) -> None:
-        widget = self.fields[spec.key]
-        if spec.flag:
-            widget.setChecked(value == "1")
-        elif spec.choices:
-            if widget.findData(value) < 0:
-                widget.addItem(value, value)
-            widget.setCurrentIndex(widget.findData(value))
-        else:
-            widget.setValue(round(float(value.rstrip("%"))))
-
     def _support_toolhead_chosen(self) -> None:
         """Settings restored for other toolheads must not survive a new choice."""
         for key in _FROM_MATERIALS:
-            self._extra.pop(key, None)
+            self._hidden.pop(key, None)
+        self.panel.forget(*(k for k in _FROM_MATERIALS if k in self.panel.settings))
         self._edited()
 
     def _edited(self) -> None:
@@ -236,19 +150,61 @@ class Sidebar(QWidget):
             self.changed.emit()
 
     def _mark(self) -> None:
-        """Colour the settings that differ from the preset."""
-        overrides = self.overrides()
-        for key, label in self._labels.items():
-            label.setStyleSheet(f"color: {theme.MODIFIED};" if key in overrides else "")
-        extra = ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in self._extra.items())
+        extra = ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in self._hidden.items())
         self.extra_label.setText(f"Also changed: {extra}" if extra else "")
         self.extra_label.setVisible(bool(extra))
-        self.reset_button.setVisible(bool(overrides))
+        self.reset_button.setVisible(bool(self.overrides()))
+        for index, tune in enumerate(self.tune):
+            changes = self.filament_overrides[index]
+            tune.setStyleSheet(f"color: {theme.MODIFIED}; font-weight: 700;" if changes else "")
+            names = ", ".join(
+                f"{schema.FILAMENT_BY_KEY[k].label.lower()} {v}" for k, v in changes.items()
+            )
+            tune.setToolTip(f"Filament settings of toolhead {index + 1}"
+                            + (f". Changed: {names}" if names else ""))
         self.update_support_note()
+
+    # Filament
+
+    def _filament_changed(self, index: int) -> None:
+        # Temperatures tuned for one filament must not carry over to another.
+        if self.filament_overrides[index]:
+            self.filament_overrides[index] = {}
+            self._mark()
+            self.notice.emit(f"Toolhead {index + 1}: the filament settings you changed were "
+                             "cleared with the filament.")
+        self._edited()
+
+    def tune_filament(self, index: int) -> None:
+        if not (self.profiles and self.filaments[index].currentText()):
+            return
+        name = self.filaments[index].currentText()
+        profile = self.profiles.resolve("filament", name)
+        dialog = FilamentDialog(
+            f"Toolhead {index + 1}: {name}", profile, self.plate.currentText(),
+            self.filament_overrides[index], self,
+        )
+        if dialog.exec():
+            self.set_filament(index, dialog.values())
+
+    def set_filament(self, index: int, values: dict[str, str]) -> list[str]:
+        """Keep a toolhead's filament changes. Returns those refused as out of range."""
+        profile = self.profiles.resolve("filament", self.filaments[index].currentText())
+        kept, refused = {}, []
+        for key, value in values.items():
+            try:
+                schema.with_filament_overrides(profile, {key: value}, None)
+            except ValueError:
+                refused.append(key)
+            else:
+                kept[key] = value
+        self.filament_overrides[index] = kept
+        self._edited()
+        return refused
 
     def _support(self) -> tuple[dict[str, str], str]:
         """Settings that follow from the support toolheads, and what to tell the user."""
-        if not self.ready() or "support_interface_filament" not in self.fields:
+        if not self.ready():
             return {}, ""
         if not self.fields["enable_support"].isChecked():
             return {}, ""
@@ -280,6 +236,8 @@ class Sidebar(QWidget):
 
     def update_support_note(self) -> None:
         note = self._support()[1]
+        if note and self.overrides().keys() & set(_FROM_MATERIALS):
+            note += " Your own gap and interface settings are used instead."
         self.support_note.setText(note)
         self.support_note.setVisible(bool(note))
 
@@ -288,7 +246,9 @@ class Sidebar(QWidget):
 
         Presets and projects keep only overrides(), so the rest follows the materials.
         """
-        return self.overrides() | self._support()[0]
+        chosen, follows = self.overrides(), self._support()[0]
+        kept = {k: v for k, v in chosen.items() if k in _FROM_MATERIALS}
+        return chosen | follows | kept
 
     # Profiles
 
@@ -315,13 +275,17 @@ class Sidebar(QWidget):
         if not (self.profiles and name):
             return
         self._loading = True
+        self.filament_overrides = [{} for _ in self.colours]
         self._fill(self.process, self.profiles.names("process", name), DEFAULT_PROCESS)
         filaments = self.profiles.names("filament", name)
         for box in self.filaments:
             self._fill(box, filaments, DEFAULT_FILAMENT)
         self.plate.setCurrentText(self.machine().get("default_bed_type", PLATES[0]))
         self.load_process()
+        machine = self.machine()
+        self.panel.set_limits(lambda setting: schema.machine_limits(setting, machine))
         self._loading = False
+        self._mark()
         self.printer_changed.emit()
         self.changed.emit()
 
@@ -331,53 +295,30 @@ class Sidebar(QWidget):
         if not (self.profiles and name):
             return
         settings = self.profiles.resolve("process", name)
-        was_loading, self._loading = self._loading, True
-        self._extra = {}
-        for spec in FIELDS:
-            self._set(spec, str(settings.get(spec.key, spec.default)))
-        # Read back, so that "1" and "1%" style differences do not count as changes.
-        self._base = {spec.key: self._get(spec) for spec in FIELDS}
-        self._loading = was_loading
+        self._hidden = {}
+        self.panel.load(settings)
         self._edited()
 
     def machine(self) -> dict:
         return self.profiles.resolve("machine", self.printer.currentText())
 
     def overrides(self) -> dict[str, str]:
-        changed = {
-            spec.key: value
-            for spec in FIELDS
-            if (value := self._get(spec)) != self._base.get(spec.key, value)
-        }
-        return self._extra | changed
+        return self._hidden | self.panel.overrides()
 
     def apply(self, changes: dict[str, str]) -> list[str]:
         """Change process settings, as a warning's one-click fix does.
 
         Returns the settings that were refused as unknown or invalid.
         """
-        specs = {spec.key: spec for spec in FIELDS}
         refused = []
-        self._loading = True
-        try:
-            for key, value in changes.items():
-                try:
-                    if key in engine.SUPPORT_SETTINGS:
-                        if not engine.valid_support_setting(key, value):
-                            raise ValueError(key)
-                    if key in specs:
-                        self._set(specs[key], value)
-                    elif key in engine.SUPPORT_SETTINGS:
-                        self._extra[key] = value
-                    else:
-                        low, high = _EXTRA_LIMITS[key]
-                        if not low <= float(value) <= high:
-                            raise ValueError(key)
-                        self._extra[key] = value
-                except (KeyError, ValueError, OverflowError):
+        for key, value in changes.items():
+            if key in self.panel.settings:
+                if not self.panel.set(key, value):
                     refused.append(key)
-        finally:
-            self._loading = False
+            elif schema.valid(key, value):
+                self._hidden[key] = value
+            else:
+                refused.append(key)
         self._edited()
         return refused
 
@@ -386,7 +327,14 @@ class Sidebar(QWidget):
         return preset | self.slicing_overrides()
 
     def resolved_filament(self, toolhead: int) -> dict:
-        return self.profiles.resolve("filament", self.filaments[toolhead - 1].currentText())
+        profile = self.profiles.resolve("filament", self.filaments[toolhead - 1].currentText())
+        plate = checks.PLATE_TEMPERATURES.get(self.plate.currentText())
+        try:
+            return schema.with_filament_overrides(
+                profile, self.filament_overrides[toolhead - 1], plate
+            )
+        except ValueError:
+            return profile  # refused, with the reason, when slicing
 
     def ready(self) -> bool:
         boxes = (self.printer, self.process, *self.filaments)
@@ -415,6 +363,10 @@ class Sidebar(QWidget):
             colours=tuple(self.colours),
             toolhead=self.default_toolhead,
             overrides=self.overrides(),
+            filament_overrides=(
+                tuple(dict(v) for v in self.filament_overrides)
+                if any(self.filament_overrides) else ()
+            ),
         )
 
     def restore(self, preset: presets.Preset) -> list[str]:
@@ -441,6 +393,11 @@ class Sidebar(QWidget):
                 self._paint(index)
         self.default_toolhead = min(preset.toolhead, len(self.colours))
         self._loading = False
+        for index in range(len(self.filaments)):
+            saved = preset.filament_overrides[index : index + 1]
+            if self.profiles and self.filaments[index].currentText():
+                refused = self.set_filament(index, dict(saved[0]) if saved else {})
+                missing += [f"toolhead {index + 1} {key}" for key in refused]
         return missing + self.apply(dict(preset.overrides))
 
     def _refresh_presets(self, chosen: str = "") -> None:

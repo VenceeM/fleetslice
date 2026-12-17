@@ -53,6 +53,7 @@ class Viewport(gl.GLViewWidget):
         self.painting = False  # the left button paints instead of moving objects
         self._stroke = False
         self._ring: gl.GLLinePlotItem | None = None
+        self._plane: list = []
         self._preview = False
         self._bed_items: list = []
         self._meshes: dict[int, tuple[tuple, gl.GLMeshItem, object]] = {}
@@ -169,6 +170,27 @@ class Viewport(gl.GLViewWidget):
             )
             outline.setParentItem(node)
         return node
+
+    def show_plane(self, corners: list | None) -> None:
+        """A translucent rectangle where an object is about to be cut; None removes it."""
+        for item in self._plane:
+            self.removeItem(item)
+        self._plane = []
+        if corners is None:
+            return
+        points = np.array(corners, np.float32)
+        self._plane = [
+            gl.GLMeshItem(
+                vertexes=points, faces=np.array([(0, 1, 2), (0, 2, 3)]),
+                color=rgba(theme.ACCENT, 0.35), smooth=False, glOptions="translucent",
+            ),
+            gl.GLLinePlotItem(
+                pos=points[[0, 1, 1, 2, 2, 3, 3, 0]], color=rgba(theme.ACCENT), width=2,
+                mode="lines",
+            ),
+        ]
+        for item in self._plane:
+            self.addItem(item)
 
     def show_brush(self, point: np.ndarray, normal: np.ndarray, radius: float) -> None:
         """Outline the brush on the face under the cursor."""

@@ -1,6 +1,6 @@
 """The list of objects and the fields that move, turn and size the selected one."""
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QDoubleSpinBox,
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fleetslice import schema
 from fleetslice.gui.document import Document
 from fleetslice.gui.widgets import button, combo, hint
 
@@ -30,6 +31,8 @@ def number(low: float, high: float, suffix: str, step: float) -> QDoubleSpinBox:
 
 
 class ObjectPanel(QWidget):
+    settings_requested = Signal()
+
     def __init__(self, document: Document) -> None:
         super().__init__()
         self.document = document
@@ -84,6 +87,11 @@ class ObjectPanel(QWidget):
         form.addRow("Mirror", row)
         self.size = QLabel()
         form.addRow("Size", self.size)
+        self.own = button("Settings for this object…", self.settings_requested.emit,
+                          tip="Walls, infill, supports and more for this object only (O)")
+        form.addRow(self.own)
+        self.own_note = hint()
+        form.addRow(self.own_note)
         form.addRow(button("Reset rotation and scale", self._reset))
         column.addWidget(self.fields)
         column.addStretch()
@@ -104,7 +112,8 @@ class ObjectPanel(QWidget):
         self._filling = True
         self.list.clear()
         for item in document.plate.objects:
-            entry = QListWidgetItem(f"{item.name}   ·   T{item.toolhead}")
+            mark = "   ·   own settings" if item.settings else ""
+            entry = QListWidgetItem(f"{item.name}   ·   T{item.toolhead}{mark}")
             entry.setToolTip(item.name)
             self.list.addItem(entry)
         chosen = document.selected
@@ -128,6 +137,12 @@ class ObjectPanel(QWidget):
             for box, value in zip(self.scale, chosen.scale, strict=True):
                 box.setValue(value * 100)
             self.size.setText(" × ".join(f"{v:.1f}" for v in chosen.size) + " mm")
+            names = ", ".join(
+                f"{schema.BY_KEY[k].label.lower()} {v}" for k, v in chosen.settings.items()
+                if k in schema.BY_KEY
+            )
+            self.own_note.setText(f"Own: {names}" if names else "")
+            self.own_note.setVisible(bool(names))
         self._filling = False
 
     def _row_chosen(self, row: int) -> None:

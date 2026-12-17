@@ -62,6 +62,9 @@ QComboBox QAbstractItemView {{ background: #222226; selection-background-color: 
 QListWidget {{ background: #222226; border: 1px solid #4a4a50; border-radius: 4px; }}
 QListWidget::item {{ padding: 4px; }}
 QListWidget::item:selected {{ background: {ACCENT}; color: white; }}
+QTabBar#settingtabs::tab {{ padding: 5px 9px; }}
+QToolButton {{ background: transparent; border: none; color: {MODIFIED}; }}
+QDoubleSpinBox:disabled, QCheckBox:disabled {{ color: #75757a; }}
 QTabWidget::pane {{ border: none; border-top: 1px solid #4a4a50; }}
 QTabBar {{ qproperty-drawBase: 0; }}
 QCheckBox::indicator {{ width: 13px; height: 13px; border: 1px solid #8a8a92; border-radius: 3px;

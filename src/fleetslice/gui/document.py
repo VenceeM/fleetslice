@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
-from fleetslice import mesh, presets, scene
+from fleetslice import cut, mesh, presets, scene, schema
 
 HISTORY = 100
 
@@ -42,7 +42,7 @@ class Document(QObject):
     def _signature(snapshot: tuple) -> tuple:
         return tuple(
             (id(o.triangles), id(o.paint), o.name, o.x, o.y, o.rotation, o.scale, o.mirrored,
-             o.toolhead)
+             o.toolhead, tuple(sorted(o.settings.items())))
             for o in snapshot[0]
         )
 
@@ -125,6 +125,25 @@ class Document(QObject):
         with self.editing():
             item.lay_flat(item.face_normal(face))
 
+    def set_settings(self, item: scene.PlateObject, settings: dict[str, str]) -> None:
+        with self.editing():
+            item.settings = schema.object_values(settings)
+
+    def cut(self, item: scene.PlateObject, axis: int, distance: float, keep: str) -> int:
+        """Replace an object by its parts either side of a plane, as one undoable step.
+
+        distance is from the object's lower, left or front side. keep is cut.BOTH, cut.LOW
+        or cut.HIGH. Returns how many painted triangles lost their paint. Raises cut.CutError.
+        """
+        parts, lost = cut.parts(item, axis, distance, keep)
+        with self.editing() as plate:
+            index = plate.objects.index(item)
+            plate.objects[index : index + 1] = parts
+            if len(parts) == 2:
+                plate.settle(parts[1])
+        self.select(parts[0])
+        return lost
+
     # Projects
 
     def project(self, settings: presets.Preset) -> presets.Project:
@@ -139,6 +158,7 @@ class Document(QObject):
             placements.append(presets.Placement(
                 models.index(path), part, item.name, item.x, item.y,
                 item.rotation, item.scale, item.mirrored, item.toolhead, item.paint,
+                item.settings, item.cuts,
             ))
         return presets.Project(settings, tuple(models), tuple(placements))
 
@@ -160,12 +180,16 @@ class Document(QObject):
                 if p.part >= len(parts.get(p.model, [])):
                     problems.append(f"{p.name} is missing")
                     continue
-                triangles = parts[p.model][p.part].triangles
+                try:
+                    triangles = cut.replay(parts[p.model][p.part].triangles, p.cuts)
+                except cut.CutError as error:
+                    problems.append(f"{p.name} could not be cut again: {error}")
+                    continue
                 codes = {face: code for face, code in p.paint.items() if face < len(triangles)}
                 if len(codes) != len(p.paint):
                     problems.append(f"some painting of {p.name} no longer fits its model")
                 plate.objects.append(scene.PlateObject(
                     p.name, triangles, p.x, p.y, p.rotation, p.scale, p.mirrored, p.toolhead,
-                    (project.models[p.model].resolve(), p.part), codes,
+                    (project.models[p.model].resolve(), p.part), codes, dict(p.settings), p.cuts,
                 ))
         return problems

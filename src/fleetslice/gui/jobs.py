@@ -56,6 +56,7 @@ class Jobs:
             colours=current.colours,
             plate=current.plate,
             overrides=self.sidebar.slicing_overrides() | (overrides or {}),
+            filament_overrides=current.filament_overrides,
         )
         self.set_result(None)
         self.show_tab(PREPARE)

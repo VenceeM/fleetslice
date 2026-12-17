@@ -3,8 +3,9 @@
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QTimer
+from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtWidgets import (
+    QApplication,
     QFileDialog,
     QMainWindow,
     QStackedWidget,
@@ -12,10 +13,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fleetslice import checks, engine, paint, presets, scene
+from fleetslice import checks, cut, engine, paint, presets, scene
 from fleetslice.gui import advice, theme
 from fleetslice.gui.chrome import Chrome
 from fleetslice.gui.device import DevicePage
+from fleetslice.gui.dialogs import CutDialog, ObjectDialog
 from fleetslice.gui.document import Document
 from fleetslice.gui.files import Files
 from fleetslice.gui.jobs import DEVICE, PREPARE, PREVIEW, Jobs
@@ -76,6 +78,8 @@ class Window(Chrome, Files, Jobs, QMainWindow):
         self.document.selection_changed.connect(self.selection_changed)
         self.sidebar.changed.connect(self.settings_changed)
         self.sidebar.printer_changed.connect(self.printer_changed)
+        self.sidebar.notice.connect(self.say)
+        self.objects.settings_requested.connect(self.object_settings)
         self.objects.new_toolhead.currentIndexChanged.connect(self._default_toolhead)
         self.view.picked.connect(self.document.select)
         self.view.drag_started.connect(self.document.begin)
@@ -245,6 +249,8 @@ class Window(Chrome, Files, Jobs, QMainWindow):
             (self.arrange_action, preparing and bool(document.plate.objects)),
             (self.flat_action, preparing and bool(document.plate.objects)),
             (self.paint_action, preparing and bool(document.plate.objects)),
+            (self.cut_action, preparing and chosen and not self.view.painting),
+            (self.settings_action, preparing and chosen and self.sidebar.ready()),
             (self.tower_action, not busy and self.sidebar.ready() and self.executable is not None),
         ):
             action.setEnabled(enabled)
@@ -326,6 +332,45 @@ class Window(Chrome, Files, Jobs, QMainWindow):
             self.say("No room for: " + ", ".join(item.name for item in left))
         else:
             self.say("Arranged.")
+
+    def object_settings(self) -> None:
+        item = self.document.selected
+        if not (item and self.sidebar.ready() and not self.slicer.busy):
+            return
+        dialog = ObjectDialog(
+            item, self.sidebar.resolved_process(), self.sidebar.machine(), self
+        )
+        if dialog.exec():
+            self.document.set_settings(item, dialog.values())
+
+    def cut_object(self) -> None:
+        item = self.document.selected
+        if not item or self.slicer.busy:
+            return
+        dialog = CutDialog(item, self)
+
+        def show() -> None:
+            self.view.show_plane(dialog.plane())
+
+        dialog.distance.valueChanged.connect(lambda _: show())
+        dialog.axis.currentIndexChanged.connect(lambda _: show())
+        show()
+        accepted = dialog.exec()
+        self.view.show_plane(None)
+        if accepted:
+            self.apply_cut(item, *dialog.values())
+
+    def apply_cut(self, item: scene.PlateObject, axis: int, distance: float, keep: str) -> None:
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            lost = self.document.cut(item, axis, distance, keep)
+        except cut.CutError as error:
+            self.say(f"Not cut: {error}.")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        note = f" {lost} painted triangles on the cut lost their paint." if lost else ""
+        self.say(f"Cut {item.name}. Check the parts, then slice.{note}")
 
     def toggle_flat(self) -> None:
         # A button click leaves the action unchanged, the menu and shortcut toggle it.

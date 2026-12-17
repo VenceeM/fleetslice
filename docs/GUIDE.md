@@ -18,8 +18,27 @@ The full reference. For a quick start, see the [README](../README.md).
   solid; otherwise a 0.2 mm gap is left so that it comes off. "Whichever is loaded" is replaced by
   the first model toolhead when the print uses more than one material, so support is not printed
   in a mix of them.
-- Printer, plate, filament per toolhead, process preset, and the most used process settings.
-  Changed settings are coloured.
+- Printer, plate, filament per toolhead and process preset.
+- Cut (C): split the selected object at a height, or left/right or front/back, keeping both parts
+  or one. The parts are closed solids, the step can be undone, and projects repeat the cut on the
+  original model file. A mesh that is open where it is cut is refused. Painting inside a triangle
+  that the cut goes through is lost, and you are told how much.
+
+**Settings**
+
+- Process settings are in Quality, Strength, Speed, Support and Others tabs. Search finds any of
+  them by name or description; "Advanced" shows the rest. A changed setting is highlighted and has
+  a button to return it to the preset's value. Click a number box before using the mouse wheel.
+- Object settings (O, or the Objects tab): give one object its own walls, infill, speeds, layer
+  height, supports and so on. Settings that the engine only applies to a whole plate are not
+  offered. With a prime tower, every object needs the same layer height and raft.
+- Filament settings (the gear beside a toolhead): nozzle and bed temperature, flow ratio,
+  pressure advance, maximum volumetric speed and cooling. Nozzle temperature is held to the
+  filament profile's range (170 to 300 °C where it gives none), bed to 20 to 110 °C, and a plate
+  the filament forbids stays forbidden. Choosing another filament clears them.
+- Speeds, accelerations, layer heights and line widths are held to the printer profile's limits.
+  Only listed settings are accepted from presets, projects, objects and `slice --set`; custom
+  G-code never is.
 - Warnings under the view: objects off the bed or overlapping, open meshes, overhangs without
   support, poor bed adhesion, and plate or material mismatches. Some offer a one-click fix.
 
@@ -63,8 +82,8 @@ leaves out, not override what it says.
 
 **Also**
 
-- Named setting presets; the last settings are restored on start.
-- Projects (`.fleetslice`) keep the settings and layout. They refer to the model files rather than
+- Named setting presets, including filament changes; the last settings are restored on start.
+- Projects (`.fleetslice`) keep the settings, layout, object settings and cuts. They refer to the model files rather than
   containing them, so keep those files.
 - Closing with unsaved changes to the plate asks whether to save them.
 - Slicing is refused if a material's bed temperature is 0 °C on the chosen plate.
@@ -101,14 +120,20 @@ Defaults are the U1 with 0.4 mm nozzles: 0.20mm Standard, Generic PLA, Textured 
   waits. Cost assumes the average power draw you enter.
 - The prime tower area is an estimate of where the engine will build it.
 - The overhang and adhesion warnings are simple geometric rules and can be wrong both ways.
-- Only the process settings shown can be edited; there is no per-object process setting, painting
-  of where support goes, cutting or mesh repair. Do those in Orca.
+- Only the listed settings can be edited. Each was checked to change the G-code of Snapmaker
+  Orca 2.4.2 for the U1 0.4 mm profile, not to print well. There is no painting of where support
+  or seams go, adaptive layer height, vase mode, mesh repair or cut connectors. Do those in Orca.
+- A setting may need another one before it does anything (ironing speed needs ironing turned on).
+  The engine does not check every combination the way Orca's own window does.
+- Cutting a very detailed model pauses the window while it works.
+- While support is on with an interface toolhead, gap settings you have not changed follow the
+  materials rather than the number shown; the note under the settings says what is used.
 - Slicing very large meshes pauses the window briefly while the plate is written out.
 - The prime tower can be printed faster than a filament's maximum volumetric speed (seen: 20
   against 12 mm³/s for PLA). That is how the engine builds it.
 - The U1 start G-code from Snapmaker feeds and calibrates all four toolheads, even for a
   one-colour print.
-- Presets and projects keep only the settings the window can change.
+- Presets and projects keep only the listed settings; anything else in them is ignored.
 - Closing the window stops an upload that is still running.
 
 ## Command line

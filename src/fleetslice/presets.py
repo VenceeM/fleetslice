@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from fleetslice import config, engine, mesh, paint, scene
+from fleetslice import config, cut, mesh, paint, scene, schema
 from fleetslice.costs import Prices
 
 
@@ -25,6 +25,7 @@ class Preset:
     colours: tuple[str, ...]  # "#RRGGBB", matching filaments
     toolhead: int = 1
     overrides: Mapping[str, str] = field(default_factory=dict)
+    filament_overrides: tuple[Mapping[str, str], ...] = ()  # one per toolhead, or none
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,8 @@ class Placement:
     mirrored: tuple[bool, bool, bool] = (False, False, False)
     toolhead: int = 1
     paint: Mapping[int, str] = field(default_factory=dict)  # PlateObject.paint
+    settings: Mapping[str, str] = field(default_factory=dict)  # PlateObject.settings
+    cuts: tuple[cut.Step, ...] = ()  # applied to the model's object, in order
 
 
 @dataclass(frozen=True)
@@ -54,8 +57,15 @@ def last_file() -> Path:
     return config.config_file().with_name("last-settings.json")
 
 
+def _data(preset: Preset) -> dict:
+    return asdict(preset) | {
+        "overrides": dict(preset.overrides),
+        "filament_overrides": [dict(values) for values in preset.filament_overrides],
+    }
+
+
 def save_last(preset: Preset) -> None:
-    _write(last_file(), asdict(preset) | {"overrides": dict(preset.overrides)})
+    _write(last_file(), _data(preset))
 
 
 def load_last() -> Preset | None:
@@ -90,7 +100,7 @@ def load_presets() -> dict[str, Preset]:
 
 def save_preset(name: str, preset: Preset) -> None:
     data = _existing()
-    data[name] = asdict(preset) | {"overrides": dict(preset.overrides)}
+    data[name] = _data(preset)
     _write(presets_file(), data)
 
 
@@ -108,8 +118,11 @@ def save_project(path: Path, project: Project) -> None:
         model = model.resolve()
         inside = model.is_relative_to(folder)
         models.append(model.relative_to(folder).as_posix() if inside else str(model))
-    settings = asdict(project.settings) | {"overrides": dict(project.settings.overrides)}
-    objects = [asdict(p) | {"paint": dict(p.paint)} for p in project.objects]
+    settings = _data(project.settings)
+    objects = [
+        asdict(p) | {"paint": dict(p.paint), "settings": dict(p.settings)}
+        for p in project.objects
+    ]
     _write(path, {"version": 1, "settings": settings, "models": models, "objects": objects})
 
 
@@ -146,6 +159,8 @@ def _placement(fields, models: int) -> Placement:
         triple("mirrored", bool),
         int(fields["toolhead"]),
         {int(face): paint.normalise(code) for face, code in fields.get("paint", {}).items()},
+        schema.object_values(fields.get("settings", {})),
+        tuple(cut.Step.from_data(step) for step in fields.get("cuts", [])),
     )
     numbers = [placement.x, placement.y, *placement.rotation, *placement.scale]
     if not (
@@ -155,6 +170,7 @@ def _placement(fields, models: int) -> Placement:
         and min(placement.scale) > 0
         and 1 <= placement.toolhead <= scene.TOOLHEADS
         and all(0 <= face < mesh.MAX_TRIANGLES for face in placement.paint)
+        and len(placement.cuts) <= cut.MAX_STEPS
     ):
         raise ValueError("placement")
     return placement
@@ -194,13 +210,15 @@ def _preset(fields) -> Preset:
             and all(isinstance(value, str) for value in overrides.values())
         ):
             raise PresetError("damaged preset")
-        # A support setting the engine would reject is dropped, not passed on.
-        kept = {
-            key: value
-            for key, value in overrides.items()
-            if key not in engine.SUPPORT_SETTINGS or engine.valid_support_setting(key, value)
-        }
-        return Preset(*texts, tuple(filaments), tuple(colours), toolhead, kept)
+        # Only known settings in range are kept: the engine would take any, even G-code.
+        kept = schema.process_values(overrides)
+        per_head = fields.get("filament_overrides", [])
+        if not isinstance(per_head, list | tuple) or len(per_head) > len(filaments):
+            raise PresetError("damaged preset")
+        return Preset(
+            *texts, tuple(filaments), tuple(colours), toolhead, kept,
+            tuple(schema.filament_values(values) for values in per_head),
+        )
     except (KeyError, TypeError, AttributeError) as error:
         raise PresetError("damaged preset") from error
 

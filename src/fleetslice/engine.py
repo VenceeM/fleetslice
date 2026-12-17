@@ -1,63 +1,39 @@
 """Slice with an installed Snapmaker Orca or OrcaSlicer."""
 
 import json
-import math
 import os
 import shutil
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from platformdirs import user_data_path
 
-from fleetslice import checks, paint, scene
+from fleetslice import checks, paint, scene, schema
 
 VENDOR = "Snapmaker"
 KINDS = ("machine", "process", "filament")
+# Set by fleetslice itself, never taken from a preset or project.
+_INTERNAL = ("wipe_tower_x", "wipe_tower_y")
 
 
 class EngineError(Exception):
     """The slicing engine is missing or its profiles cannot be read."""
 
 
-def _one_of(*values: str) -> Callable[[str], bool]:
-    return lambda value: value in values
-
-
-def _between(low: float, high: float, whole: bool = False) -> Callable[[str], bool]:
-    def valid(value: str) -> bool:
-        try:
-            number = int(value) if whole else float(value)
-        except ValueError:
-            return False
-        return math.isfinite(number) and low <= number <= high
-
-    return valid
-
-
-# Process settings for support, with the values accepted from the GUI, presets and projects.
-SUPPORT_SETTINGS: dict[str, Callable[[str], bool]] = {
-    "enable_support": _one_of("0", "1"),
-    "support_type": _one_of("normal(auto)", "tree(auto)"),
-    "support_threshold_angle": _between(1, 90, whole=True),  # the engine refuses 0
-    "support_filament": _between(0, scene.TOOLHEADS, whole=True),
-    "support_interface_filament": _between(0, scene.TOOLHEADS, whole=True),
-    "support_top_z_distance": _between(0, 2),
-    "support_bottom_z_distance": _between(0, 2),
-    "support_interface_spacing": _between(0, 10),
-    "support_interface_top_layers": _between(0, 20, whole=True),
-    "support_interface_bottom_layers": _between(-1, 20, whole=True),
-    "support_interface_pattern": _one_of(
-        "auto", "rectilinear", "concentric", "rectilinear_interlaced", "grid"
-    ),
-    "independent_support_layer_height": _one_of("0", "1"),
-}
+# Process settings that describe support.
+SUPPORT_SETTINGS = frozenset({
+    "enable_support", "support_type", "support_threshold_angle", "support_filament",
+    "support_interface_filament", "support_top_z_distance", "support_bottom_z_distance",
+    "support_interface_spacing", "support_interface_top_layers",
+    "support_interface_bottom_layers", "support_interface_pattern",
+    "independent_support_layer_height",
+})
 
 
 def valid_support_setting(key: str, value: object) -> bool:
     """Whether key is a support setting and value is safe to hand to the engine."""
-    check = SUPPORT_SETTINGS.get(key)
-    return check is not None and isinstance(value, str) and check(value)
+    return key in SUPPORT_SETTINGS and schema.valid(key, value)
 
 
 @dataclass(frozen=True)
@@ -194,6 +170,7 @@ class Job:
     toolhead: int = 1  # prints a model file, counting from 1; plate objects carry their own
     plate: str | None = None
     overrides: Mapping[str, str] = field(default_factory=dict)  # process settings
+    filament_overrides: tuple[Mapping[str, str], ...] = ()  # one per toolhead, or none
 
 
 def bed_of(machine: dict) -> tuple[float, float, float]:
@@ -206,9 +183,11 @@ def bed_of(machine: dict) -> tuple[float, float, float]:
 def slice_arguments(profiles: Profiles, job: Job, work: Path) -> list[str]:
     """Write the chosen profiles into work and return the engine's arguments.
 
-    Raises EngineError if a scene.Plate cannot be printed as laid out.
+    Raises EngineError if a scene.Plate cannot be printed as laid out, or for a setting
+    that is unknown or out of range.
     """
     machine = profiles.resolve("machine", job.machine)
+    _check_settings(job, machine)
     process = profiles.resolve("process", job.process) | dict(job.overrides)
     # The command line assumes a Cool Plate, which runs the bed far colder than the
     # plate the printer ships with, so always say which plate is fitted.
@@ -234,6 +213,14 @@ def slice_arguments(profiles: Profiles, job: Job, work: Path) -> list[str]:
     filaments = []
     for number, (name, colour) in enumerate(zip(job.filaments, job.colours, strict=True), 1):
         settings = profiles.resolve("filament", name)
+        if number <= len(job.filament_overrides):
+            try:
+                settings = schema.with_filament_overrides(
+                    settings, job.filament_overrides[number - 1],
+                    checks.PLATE_TEMPERATURES.get(plate),
+                )
+            except ValueError as error:
+                raise EngineError(f"Toolhead {number}: {error}") from error
         settings |= {"filament_colour": [colour], "default_filament_colour": [colour]}
         filaments.append(write(f"filament{number}", settings))
 
@@ -244,6 +231,20 @@ def slice_arguments(profiles: Profiles, job: Job, work: Path) -> list[str]:
         "--outputdir", str(work),
         *model_arguments,
     ]
+
+
+def _check_settings(job: Job, machine: dict) -> None:
+    """Refuse whatever the schema does not allow, wherever the job came from."""
+    changes = {k: v for k, v in job.overrides.items() if k not in _INTERNAL}
+    problems = schema.printer_problems(changes, machine)
+    if isinstance(job.model, scene.Plate):
+        for item in job.model.objects:
+            own = schema.printer_problems(item.settings, machine)
+            own += [f"{k} cannot be set for one object" for k in item.settings
+                    if k in schema.BY_KEY and not schema.BY_KEY[k].per_object]
+            problems += [f"{item.name}: {problem}" for problem in own]
+    if problems:
+        raise EngineError("; ".join(problems))
 
 
 def _model_heads(job: Job) -> list[int]:
@@ -257,7 +258,8 @@ def _pin_support(profiles: Profiles, job: Job, process: dict) -> None:
 
     The engine would print it partly in each of them, which does not hold together.
     """
-    if str(process.get("enable_support")) != "1":
+    objects = job.model.objects if isinstance(job.model, scene.Plate) else []
+    if not scene.support_enabled(process, objects):
         return
     try:
         body = int(process.get("support_filament", 0))
@@ -306,8 +308,17 @@ def _plate_arguments(job: Job, process: dict, work: Path) -> list[str]:
     # The engine silently leaves out objects that are wholly off the bed, so refuse here.
     if problems:
         raise EngineError("; ".join(problems))
-    if max(scene.used_toolheads(plate.objects, process)) > len(job.filaments):
+    heads = scene.used_toolheads(plate.objects, process)
+    if max(heads) > len(job.filaments):
         raise EngineError("a toolhead in use has no filament chosen")
+    if len(heads) > 1 and str(process.get("enable_prime_tower", "1")) == "1":
+        # The engine refuses a prime tower between objects layered differently.
+        for key in ("layer_height", "raft_layers"):
+            if len({item.settings.get(key, str(process.get(key))) for item in plate.objects}) > 1:
+                raise EngineError(
+                    f"with a prime tower, every object needs the same "
+                    f"{schema.BY_KEY[key].label.lower()}"
+                )
     if "wipe_tower_x" not in job.overrides:
         try:
             position = plate.tower_position(process)

@@ -40,11 +40,14 @@ def gather(
     )
     found: dict[str, tuple[checks.Notice, list[str]]] = {}
     for item in plate.objects:
-        key = (id(item.triangles), item.rotation, item.scale, item.mirrored, bed, settings)
+        own = tuple(sorted(item.settings.items()))
+        key = (id(item.triangles), item.rotation, item.scale, item.mirrored, bed, settings, own)
         kept = cache.get(key)
         # The mesh is stored too, so that a reused id cannot return another object's result.
         if kept is None or kept[0] is not item.triangles:
-            found_now = checks.check(item.placed(), bed, process, [], plate_type)
+            found_now = checks.check(
+                item.placed(), bed, {**process, **item.settings}, [], plate_type
+            )
             kept = cache[key] = item.triangles, found_now
         for notice in kept[1]:
             found.setdefault(notice.code, (notice, []))[1].append(item.name)

@@ -1,9 +1,10 @@
 import json
+import subprocess
 
 import numpy as np
 import pytest
 
-from fleetslice import engine, mesh
+from fleetslice import engine, mesh, scene
 
 TRIANGLE = [[0, 0, 0], [10, 0, 0], [0, 10, 5]]
 
@@ -64,13 +65,13 @@ def test_slice_arguments_write_whole_profiles(profiles, tmp_path):
     job = engine.Job(
         model=tmp_path / "m.stl", machine="U1", process="fine",
         filaments=("PLA", "PLA"), colours=("#FF0000", "#00FF00"),
-        toolhead=2, overrides={"walls": "5"},
+        toolhead=2, overrides={"wall_loops": "5"},
     )
     arguments = engine.slice_arguments(profiles, job, tmp_path)
     assert arguments[-1] == str(job.model)
     assert arguments[arguments.index("--load-filament-ids") + 1] == "2"
     process = json.loads((tmp_path / "process.json").read_text())
-    assert (process["walls"], process["curr_bed_type"]) == ("5", "Textured PEI Plate")
+    assert (process["wall_loops"], process["curr_bed_type"]) == ("5", "Textured PEI Plate")
     second = json.loads((tmp_path / "filament2.json").read_text())
     assert second["filament_colour"] == ["#00FF00"]
 
@@ -125,3 +126,43 @@ def test_profile_with_byte_order_mark(tmp_path):
         '{"name": "U1", "instantiation": "true"}', encoding="utf-8-sig"
     )
     assert engine.Profiles(tmp_path).names("machine") == ["U1"]
+
+
+def test_the_real_engine_honours_object_and_filament_settings(tmp_path):
+    try:
+        executable = engine.find_executable()
+        real = engine.Profiles(engine.find_profiles(executable))
+    except engine.EngineError:
+        pytest.skip("Snapmaker Orca is not installed")
+    machine = "Snapmaker U1 (0.4 nozzle)"
+    process = engine.preferred(real.names("process", machine), "0.20mm Standard")
+    filament = engine.preferred(real.names("filament", machine), "Generic PLA @U1")
+    plate = scene.Plate(scene.Bed.from_machine(real.resolve("machine", machine)))
+    corners = np.array(
+        [[x, y, z] for z in (0, 6) for y in (0, 20) for x in (0, 20)], np.float32
+    )
+    faces = [(0, 2, 1), (1, 2, 3), (4, 5, 6), (5, 7, 6), (0, 1, 4), (1, 5, 4),
+             (2, 6, 3), (3, 6, 7), (0, 4, 2), (2, 4, 6), (1, 3, 5), (3, 7, 5)]
+    plate.add(corners[np.array(faces)], "plain")
+    plate.add(corners[np.array(faces)], "thick").settings = {"wall_loops": "4"}
+    job = engine.Job(
+        plate, machine, process, (filament,) * 4, ("#000000",) * 4,
+        overrides={"seam_position": "back"},
+        filament_overrides=({"nozzle_temperature": "231"},),
+    )
+    subprocess.run(
+        [str(executable), *engine.slice_arguments(real, job, tmp_path)],
+        cwd=tmp_path, check=True, capture_output=True, timeout=300,
+    )
+    text = next(tmp_path.glob("*.gcode")).read_text(encoding="utf-8", errors="replace")
+    assert "M104 S231" in text or "M104 T0 S231" in text
+    walls = {"plain": 0, "thick": 0}
+    current = None
+    for line in text.splitlines():
+        if line.startswith("EXCLUDE_OBJECT_START"):
+            current = line.split("NAME=")[1].split("_")[0]
+        elif line.startswith(";TYPE:Inner wall") and current:
+            walls[current] += 1
+        elif line.startswith("G1 ") and " E" in line and current:
+            walls[current] += 1
+    assert walls["thick"] > walls["plain"]

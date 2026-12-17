@@ -13,7 +13,7 @@ from xml.sax.saxutils import quoteattr
 
 import numpy as np
 
-from fleetslice import mesh, paint
+from fleetslice import mesh, paint, schema
 from fleetslice.paint import TOOLHEADS
 
 GAP = 6.0  # room for brims between arranged objects
@@ -141,6 +141,8 @@ class PlateObject:
     toolhead: int = 1
     source: tuple[Path, int] | None = None  # model file and object number, for projects
     paint: Mapping[int, str] = field(default_factory=dict)  # see the paint module
+    settings: Mapping[str, str] = field(default_factory=dict)  # own process settings
+    cuts: tuple = ()  # cut.Step, in the order made; triangles already reflect them
     _cache: tuple | None = field(default=None, repr=False)
     _adjacency: tuple | None = field(default=None, repr=False)
 
@@ -206,10 +208,18 @@ class PlateObject:
         self.mirrored = tuple(on != (i == axis) for i, on in enumerate(self.mirrored))
 
 
+def support_enabled(process: Mapping, objects: list[PlateObject]) -> bool:
+    """Whether anything prints support: all objects by default, or one by its own setting."""
+    default = str(process.get("enable_support", "0"))
+    if not objects:
+        return default == "1"
+    return any(item.settings.get("enable_support", default) == "1" for item in objects)
+
+
 def used_toolheads(objects: list[PlateObject], process: Mapping) -> list[int]:
     """Toolheads that will print, counting from 1."""
     used = set().union(*(paint.used(item) for item in objects))
-    if process.get("enable_support") == "1":
+    if support_enabled(process, objects):
         for key in ("support_filament", "support_interface_filament"):
             if int(process.get(key, 0)):
                 used.add(int(process[key]))
@@ -261,6 +271,12 @@ class Plate:
         self._pack([copy], [o.bounds() for o in self.objects], GAP)
         self.objects.append(copy)
         return copy
+
+    def settle(self, item: PlateObject) -> None:
+        """Move an object clear of the others, if there is room."""
+        others = [o for o in self.objects if o is not item]
+        if any(_collide(item.outline(), o.outline()) for o in others) or not self._inside(item):
+            self._pack([item], [o.bounds() for o in others], GAP)
 
     def remove(self, item: PlateObject) -> None:
         self.objects.remove(item)
@@ -420,9 +436,13 @@ def export_3mf(plate: Plate, path: Path) -> None:
             f"<triangles>{faces}</triangles></mesh></object>"
         )
         items.append(f'<item objectid="{number}"/>')
+        own = "".join(
+            f'<metadata key={quoteattr(key)} value={quoteattr(value)}/>'
+            for key, value in schema.object_values(item.settings).items()
+        )
         settings.append(
             f'<object id="{number}"><metadata key="name" value={quoteattr(item.name)}/>'
-            f'<metadata key="extruder" value="{item.toolhead}"/></object>'
+            f'<metadata key="extruder" value="{item.toolhead}"/>{own}</object>'
         )
     # No Application metadata: claiming to be an Orca project crashes the engine.
     model = (

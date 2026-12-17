@@ -25,9 +25,10 @@ is Orca's. What Fleetslice adds is what happens around it.
 
 ### Fleetslice or Snapmaker Orca?
 
-Use **[Snapmaker Orca](https://www.snapmaker.com/snapmaker-orca)** if you want the finest control
-over slicing. It is mature and has far more print settings, plus tools Fleetslice does not have,
-such as model cutting, and Full Spectrum colour mixing.
+Use **[Snapmaker Orca](https://www.snapmaker.com/snapmaker-orca)** if you need everything a
+slicer can do. It is mature and still has more: more print settings, painted supports and seams,
+adaptive layer height, vase mode, mesh repair, cut connectors, custom G-code and Full Spectrum
+colour mixing.
 
 Use **Fleetslice** if your problem is keeping several printers busy: its queue matches jobs to
 printers and tracks what still needs your attention.
@@ -37,9 +38,19 @@ printers and tracks what still needs your attention.
 **Prepare**
 - STL, OBJ and 3MF files, several objects per plate
 - Move, rotate, scale, mirror, lay flat, duplicate, auto-arrange, undo and redo
+- Cut a model at any height or side-to-side plane into closed parts
 - Paint colours with a brush, fill or height range
 - Normal or tree supports, with a separate toolhead for the contact layer
 - Warnings for overhangs, poor bed grip, open meshes and material mismatches
+
+**Settings**
+- About 180 process settings in Quality, Strength, Speed, Support and Others tabs, with search, a
+  simple/advanced switch, changed values highlighted and one-click reset
+- Own settings for a single object
+- Per toolhead: temperatures, flow ratio, pressure advance, volumetric limit and fans
+- Values are held to the printer's and filament's limits; no custom G-code is accepted
+
+![The settings editor](docs/images/settings.png)
 
 ![Painting a model with the brush](docs/images/paint.png)
 
@@ -58,6 +69,21 @@ printers and tracks what still needs your attention.
 
 ## Install
 
+Download the installer for your system from
+**[Releases](https://github.com/VenceeM/fleetslice/releases)**. Snapmaker Orca is included.
+
+| System | File |
+|---|---|
+| Windows 10/11, 64-bit | `...-windows-x64-setup.exe` |
+| macOS 13+, Apple silicon | `...-macos-arm64.dmg` |
+| macOS 13+, Intel | `...-macos-x86_64.dmg` |
+| Linux x86_64 (Ubuntu 24.04 or newer) | `...-linux-x86_64.AppImage` |
+
+The installers are not signed, so your system will warn you. The release page explains how to
+open them.
+
+### Run from source
+
 You need [Git](https://git-scm.com/), [uv](https://docs.astral.sh/uv/) and
 [Snapmaker Orca](https://github.com/Snapmaker/OrcaSlicer/releases) (tested with 2.4.2).
 
@@ -67,9 +93,8 @@ cd fleetslice
 uv run fleetslice-gui
 ```
 
-If Fleetslice does not find Orca, click **Locate Orca…** and choose its program.
-
-**Linux with the AppImage:** unpack it first, because Fleetslice needs the profiles inside.
+If Fleetslice does not find Orca, click **Locate Orca…**. With the Linux AppImage of Orca, unpack
+it first:
 
 ```bash
 mkdir -p ~/.local/share/fleetslice/engine && cd ~/.local/share/fleetslice/engine
