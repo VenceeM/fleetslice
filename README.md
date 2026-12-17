@@ -23,15 +23,13 @@ is Orca's. What Fleetslice adds is what happens around it.
 | **Hands-off files** | Watch a folder and upload new G-code, or batch-slice STL files from the command line. |
 | **U1 ready** | Opens with U1 profiles selected, with all four toolheads in view. |
 
-### Fleetslice or Snapmaker Orca?
+### What makes Fleetslice different
 
-Use **[Snapmaker Orca](https://www.snapmaker.com/snapmaker-orca)** if you need everything a
-slicer can do. It is mature and still has more: more print settings, painted supports and seams,
-adaptive layer height, vase mode, mesh repair, cut connectors, custom G-code and Full Spectrum
-colour mixing.
+Fleetslice slices with Snapmaker Orca's engine and adds what you need to run several printers: a
+job queue that matches each print to a suitable printer, guarded auto-start and folder automation.
 
-Use **Fleetslice** if your problem is keeping several printers busy: its queue matches jobs to
-printers and tracks what still needs your attention.
+**Not available yet:** painted supports and seams, adaptive layer height, vase mode, mesh repair,
+cut connectors, custom G-code and Full Spectrum colour mixing.
 
 ## Features
 
