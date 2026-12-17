@@ -165,6 +165,13 @@ class Row(QWidget):
             self.editor.setRange(low, high)
 
 
+# What the simple mode shows; anything the user has changed is shown as well.
+SIMPLE = frozenset({
+    "layer_height", "wall_loops", "sparse_infill_density", "sparse_infill_pattern",
+    "enable_support", "support_type", "brim_type",
+})
+
+
 class SettingsPanel(QWidget):
     changed = Signal()
 
@@ -178,6 +185,8 @@ class SettingsPanel(QWidget):
         self._overrides: dict[str, str] = {}
         self.pinned: set[str] = set()  # kept even when equal to the preset's value
         self.unused: frozenset[str] = frozenset()  # settings that do not apply to the printer
+        self.simple = False
+        self._search_row = search
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(4)
@@ -288,6 +297,15 @@ class SettingsPanel(QWidget):
         self.unused = keys
         self._filter()
 
+    def set_simple(self, simple: bool) -> None:
+        self.simple = simple
+        self.search.setVisible(self._search_row and not simple)
+        self.advanced.setVisible(self._search_row and not simple)
+        self.tabs.setVisible(self.tabs.count() > 0 and not simple)
+        if simple:
+            self.search.clear()
+        self._filter()
+
     def set_available(self, key: str, available: bool, why: str = "") -> None:
         row = self.rows[key]
         row.available = available
@@ -334,7 +352,9 @@ class SettingsPanel(QWidget):
         shown: set[tuple[str, str]] = set()
         for key, row in self.rows.items():
             s = row.setting
-            if wanted:
+            if self.simple:
+                visible = key in SIMPLE or key in self._overrides
+            elif wanted:
                 text = f"{s.label} {s.group} {s.tab} {s.tip} {s.key.replace('_', ' ')}".lower()
                 visible = all(word in text for word in wanted.split())
             else:

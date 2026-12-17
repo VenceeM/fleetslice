@@ -2,6 +2,19 @@
 
 The full reference. For a quick start, see the [README](../README.md).
 
+## First start
+
+On the first start a short setup asks for your printer, filament, simple mode and theme, and says
+whether the slicing programs were found. Nothing is searched for or contacted. Open it again with
+**Help ▸ Setup**; **Help ▸ Getting started** repeats the steps.
+
+- **Simple mode** (View menu, Ctrl+M) shows layer height, walls, infill, support and brim only.
+  Anything you have changed stays visible, so nothing hidden alters a print unnoticed.
+- **Light theme** is in the View menu.
+- **File ▸ Open recent**, and the empty plate, list files opened lately.
+- Hold the pointer over a greyed-out button to see why. The bottom line says why the plate cannot
+  be sliced, shows progress and Cancel while slicing, and offers **Details…** after an error.
+
 ## What the window does
 
 **Prepare**

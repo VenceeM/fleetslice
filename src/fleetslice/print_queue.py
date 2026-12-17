@@ -9,6 +9,7 @@ Safety rules, which every change here must keep:
 * A bed mark lapses after BED_MARK_LASTS: some printers cannot show that they printed since.
 * What a G-code file declares cannot be overridden, only what it leaves out be filled in.
 * Only one dispatcher can run on a queue at a time, across processes.
+* Spool weights can only hold a print back or warn about it, never let one start.
 """
 
 import contextlib
@@ -27,7 +28,7 @@ from pathlib import Path
 
 import httpx
 
-from fleetslice import automation, config, fleet, package
+from fleetslice import automation, config, fleet, gcode, inventory, package
 from fleetslice.connectors import IDLE_STATES, Filament, NotSent, PrinterError, PrintStarted
 
 ACTIVE_STATES = ("uploading", "staged", "starting", "printing", "attention")
@@ -97,6 +98,7 @@ class Tool:
     index: int  # as in the G-code: T0 is 0
     material: str
     colour: str | None = None
+    grams: float | None = None  # as the slicer estimated, if the file says
 
 
 @dataclass(frozen=True)
@@ -104,6 +106,7 @@ class Requirements:
     model: str | None = None
     nozzles: tuple[float, ...] = ()  # one per tool in the file, or one for all
     tools: tuple[Tool, ...] = ()  # only the toolheads that extrude
+    seconds: int | None = None  # estimated printing time
 
 
 @contextlib.contextmanager
@@ -129,7 +132,9 @@ def read_requirements(path: Path) -> Requirements:
         file.seek(max(len(head), size - 1_048_576))
         text = (head + b"\n" + file.read()).decode("utf-8", errors="replace")
     values = {}
-    wanted = r"printer_model|nozzle_diameter|filament_type|filament_colour|filament used \[mm\]"
+    wanted = (
+        r"printer_model|nozzle_diameter|filament_type|filament_colour|filament used \[(?:mm|g)\]"
+    )
     for match in re.finditer(rf"^; ({wanted}) = (.*)$", text, re.MULTILINE):
         values[match[1]] = match[2].strip()
 
@@ -142,6 +147,7 @@ def read_requirements(path: Path) -> Requirements:
 
     materials = [m.strip('" ') for m in values.get("filament_type", "").split(";")]
     colours = [c.strip('" ') for c in values.get("filament_colour", "").split(";")]
+    weights = numbers("filament used [g]")
     tools = []
     for index, used in enumerate(numbers("filament used [mm]")):
         if used <= 0:
@@ -150,10 +156,16 @@ def read_requirements(path: Path) -> Requirements:
             tools = []  # incomplete: better to ask than to guess
             break
         colour = colours[index] if index < len(colours) and colours[index] else None
-        tools.append(Tool(index, materials[index], colour))
+        grams = weights[index] if index < len(weights) else None
+        tools.append(Tool(index, materials[index], colour, grams))
     model = values.get("printer_model", "").strip('"') or None
     nozzles = numbers("nozzle_diameter")
-    return Requirements(model, nozzles if all(nozzles) else (), tuple(tools))
+    time_line = re.search(
+        r"^; estimated printing time \(normal mode\) = (.*)$|total estimated time: ([^;\n]*)",
+        text, re.MULTILINE,
+    )
+    seconds = gcode.parse_duration(time_line[1] or time_line[2]) if time_line else None
+    return Requirements(model, nozzles if all(nozzles) else (), tuple(tools), seconds)
 
 
 def selected_tools(path: Path) -> set[int]:
@@ -201,6 +213,7 @@ def _completed(
         model or needs.model,
         needs.nozzles or ((nozzle,) if nozzle else ()),
         tuple(known[i] for i in sorted(known)),
+        needs.seconds,
     )
 
 
@@ -220,6 +233,7 @@ class Job:
     added: float = 0.0
     done: int = 0
     held: str | None = None  # why it waits for the user; None means it may be dispatched
+    seconds: int | None = None  # estimated time of one copy
 
 
 @dataclass
@@ -235,6 +249,9 @@ class Run:
     state: str  # ACTIVE_STATES, or "done", "failed", "cancelled" in history
     message: str = ""
     changed: float = 0.0
+    started: float = 0.0  # when it was first seen printing; 0 if never
+    seconds: int | None = None  # the job's estimate
+    tools: tuple[Tool, ...] = ()  # the job's, kept after the job is gone
 
 
 @dataclass(frozen=True)
@@ -274,11 +291,15 @@ def _decode(data: dict) -> State:
         jobs[job.id] = job
     return State(
         jobs,
-        [Run(**r) for r in data["runs"]],
-        [Run(**r) for r in data["history"]],
+        [_run(r) for r in data["runs"]],
+        [_run(r) for r in data["history"]],
         {name: BedMark(**mark) for name, mark in data["beds"].items()},
         data.get("warning"),
     )
+
+
+def _run(item: dict) -> Run:
+    return Run(**{**item, "tools": tuple(Tool(**t) for t in item.get("tools", ()))})
 
 
 def _encode(state: State) -> str:
@@ -313,12 +334,26 @@ class PrintQueue:
         with file_lock(self.folder / "state.lock", wait=30):
             state = self._load()
             before = _encode(state)
+            known = {run.id for run in state.history}
             yield state
+            self.record(state, known)
             after = _encode(state)
             if after != before:
                 if self.path.exists():
                     config.write_private(self.path.with_suffix(".bak"), before)
                 config.write_private(self.path, after)
+
+    @property
+    def inventory(self) -> inventory.Inventory:
+        """The spools and print records kept beside this queue."""
+        return inventory.Inventory(self.folder.parent)
+
+    def record(self, state: State, known: set[str]) -> None:
+        """Note the runs that finished since known. A failure here never stops the queue."""
+        try:
+            self.inventory.record([run for run in state.history if run.id not in known])
+        except (OSError, ValueError, QueueError) as error:
+            state.warning = f"print history and spools could not be updated: {error}"
 
     def read(self) -> State:
         with self.edit() as state:
@@ -388,7 +423,7 @@ class PrintQueue:
                 )
             job = Job(
                 job_id, source.name, copies, priority, model, nozzles, needs.tools,
-                match_colour, time.time(),
+                match_colour, time.time(), seconds=needs.seconds,
             )
             with self.edit() as state:
                 state.jobs[job_id] = job
@@ -547,6 +582,7 @@ class Dispatcher:
         self.fleet = fleet.Fleet(connect)
         self._workers: dict[str, tuple[str, threading.Thread]] = {}  # printer -> run id, thread
         self._retry_at: dict[tuple[str, str], float] = {}  # (printer, job) after a failed upload
+        self._warned: set[tuple[str, str, str]] = set()  # low spools already reported
         self._lock: contextlib.AbstractContextManager[None] | None = None
 
     def __enter__(self) -> "Dispatcher":
@@ -584,9 +620,11 @@ class Dispatcher:
         snapshots = self.fleet.poll(timeout)
         tasks: list[tuple[str, str, Callable[[], None]]] = []
         with self.queue.edit() as state:
+            known = {run.id for run in state.history}
             for run in list(state.runs):
                 if run.id not in busy:
                     self._follow(state, run, snapshots.get(run.printer))
+            self.queue.record(state, known)  # so that planning sees what is left
             self._plan(state, snapshots, tasks)
         for name, run_id, task in tasks:
             thread = threading.Thread(target=task, name=f"dispatch-{name}")
@@ -635,6 +673,22 @@ class Dispatcher:
 
     def _set(self, run: Run, state: str, message: str) -> None:
         run.state, run.message, run.changed = state, message, self.clock()
+        if state == "printing" and not run.started:
+            run.started = run.changed
+
+    def _low(self, name: str, job: Job) -> bool:
+        """Report a spool too light for the job; True if the job must not go there."""
+        try:
+            usage = self.queue.inventory.load()
+        except (OSError, ValueError, QueueError) as error:
+            self.on_event(f"spools could not be read: {error}")
+            return False
+        for short in usage.shortages(name, job.tools):
+            if (name, job.id, short) not in self._warned:
+                self._warned.add((name, job.id, short))
+                held = "held: " if usage.hold_when_low else ""
+                self.on_event(f"{name}: {held}{job.name}: {short}")
+        return usage.hold_when_low and bool(usage.shortages(name, job.tools))
 
     def _attention(self, state: State, run: Run, message: str) -> None:
         self._set(run, "attention", message)
@@ -681,7 +735,7 @@ class Dispatcher:
                     continue
                 if reason := incompatibility(job, snapshot):
                     finish(state, run, "cancelled", f"taken back: {reason}")
-                elif ready(name):
+                elif ready(name) and not self._low(name, job):
                     tasks.append((name, run.id, self._starter(name, run.id)))
                 continue
             for job in state.ordered():
@@ -689,10 +743,13 @@ class Dispatcher:
                     continue
                 if self.clock() < self._retry_at.get((name, job.id), 0):
                     continue
+                if self._low(name, job):
+                    continue
                 run_id = uuid.uuid4().hex[:8]
                 run = Run(
                     run_id, job.id, job.name, name, snapshot.printer.url,
                     _remote_name(job, run_id), "uploading", changed=self.clock(),
+                    seconds=job.seconds, tools=job.tools,
                 )
                 state.runs.append(run)
                 taken.add(url)
@@ -767,6 +824,8 @@ class Dispatcher:
             if not run or run.state != "staged" or not job or job.held or latest != printer:
                 return
             if run.url != printer.url or incompatibility(job, snapshot) or not mark:
+                return
+            if self._low(name, job):
                 return
             here = _address(printer.url)
             if any(r is not run and r.state != "staged" and _address(r.url) == here

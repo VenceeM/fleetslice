@@ -68,6 +68,17 @@ class Chrome:
             for index, name in enumerate(("Prepare", "Preview", "Device"))
         ]
         self.shortcuts_action = self._action("Keyboard and mouse…", self.show_shortcuts, "F1")
+        self.start_action = self._action("Getting started…", self.show_getting_started)
+        self.setup_action = self._action("Setup: printer and filament…", self.show_setup)
+        self.simple_action = self._action(
+            "Simple mode", lambda: self.set_simple(not self.sidebar.panel.simple), "Ctrl+M"
+        )
+        self.simple_action.setCheckable(True)
+        self.light_action = self._action(
+            "Light theme",
+            lambda: self.set_theme("dark" if self.settings.value("theme") == "light" else "light"),
+        )
+        self.light_action.setCheckable(True)
 
     def _menu(self, title: str, actions: list[QAction | None]) -> QWidget:
         widget = button(title, lambda: None, "flat")
@@ -83,6 +94,7 @@ class Chrome:
         keys = action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
         widget.setToolTip(f"{action.text().rstrip('…')} ({keys})" if keys else action.text())
         widget.setCheckable(action.isCheckable())
+        self._tools.append((widget, action, widget.toolTip()))
 
         def follow() -> None:
             widget.setEnabled(action.isEnabled())
@@ -98,13 +110,21 @@ class Chrome:
         top.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         bar = QHBoxLayout(top)
         bar.setContentsMargins(8, 4, 8, 4)
-        bar.addWidget(self._menu("File ▾", [
+        self._tools = []
+        file_menu = self._menu("File ▾", [
             self.new_action, self.add_action, None, self.open_project_action,
             self.save_project_action, self.save_as_action, None, self.export_action,
             self.engine_action, None, self.quit_action,
-        ]))
+        ])
+        self.recent_menu = QMenu("Open recent", file_menu)
+        self.recent_menu.setToolTipsVisible(True)
+        file_menu.menu().insertMenu(self.open_project_action, self.recent_menu)
+        bar.addWidget(file_menu)
+        bar.addWidget(self._menu("View ▾", [self.simple_action, self.light_action]))
         bar.addWidget(self._menu("Calibration ▾", [self.tower_action]))
-        bar.addWidget(self._menu("Help ▾", [self.shortcuts_action]))
+        bar.addWidget(self._menu("Help ▾", [
+            self.start_action, self.setup_action, self.shortcuts_action,
+        ]))
         bar.addWidget(self._tool(self.undo_action, "↶ Undo"))
         bar.addWidget(self._tool(self.redo_action, "↷ Redo"))
         bar.addStretch()
@@ -118,7 +138,8 @@ class Chrome:
         self.slice_button = button("Slice plate", self.slice_or_cancel, "primary", "Ctrl+R")
         self.slice_button.setMinimumWidth(120)
         bar.addWidget(self.slice_button)
-        bar.addWidget(self._tool(self.export_action, "Export G-code", ""))
+        self.export_button = self._tool(self.export_action, "Export G-code", "")
+        bar.addWidget(self.export_button)
         return top
 
     def _view_bar(self) -> QWidget:
@@ -164,9 +185,16 @@ class Chrome:
         inner.setContentsMargins(30, 20, 30, 20)
         title = QLabel("Drop STL, OBJ or 3MF files here")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title.setStyleSheet("font-size: 17px; font-weight: 600;")
         inner.addWidget(title)
+        steps = QLabel("Then check the printer and filament on the left,\n"
+                       "press Slice plate, and look at the preview.", objectName="hint")
+        steps.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        inner.addWidget(steps)
         inner.addWidget(button("Add model…", self.choose_models, "primary"))
         inner.addWidget(button("Open project…", self.choose_project))
+        self.empty_recent = QVBoxLayout()
+        inner.addLayout(self.empty_recent)
         self.view.installEventFilter(self)
         return page
 
@@ -177,6 +205,7 @@ class Chrome:
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.message.setWordWrap(True)
         status.addWidget(self.message, 1)
+        self._progress_widgets(status)
         self.locate_button = button("Locate Orca…", self.choose_engine)
         status.addWidget(self.locate_button)
         return status
@@ -195,6 +224,7 @@ class Chrome:
 
     def say(self, text: str) -> None:
         self.message.setText(text)
+        self.details_button.hide()
 
     def show_shortcuts(self) -> None:
         rows = "".join(
@@ -206,5 +236,6 @@ class Chrome:
             self, "Keyboard and mouse",
             f"<table>{rows}<tr><td><b>Arrows</b></td><td>Move selection 1 mm "
             "(Shift: 10 mm)</td></tr></table><p>Drag an object to move it. Drag empty space "
-            "to turn the view, right-drag to pan, wheel to zoom.</p>",
+            "to turn the view, right-drag to pan, wheel to zoom.</p>"
+            "<p>Hold the pointer over any button to see what it does.</p>",
         )

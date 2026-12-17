@@ -5,6 +5,7 @@ from pathlib import Path
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QDialog
 
 from fleetslice import calibration, engine, scene
+from fleetslice.gui.friendly import explain
 from fleetslice.gui.slicing import Result
 from fleetslice.gui.tower import TowerDialog
 
@@ -27,7 +28,7 @@ class Jobs:
     def slice_or_cancel(self) -> None:
         if self.slicer.busy:
             self.slicer.cancel()
-            self.say("Slicing cancelled.")
+            self.say("Slicing cancelled. Press Slice plate to start again.")
             self.update_actions()
         else:
             self.slice()
@@ -63,18 +64,26 @@ class Jobs:
         try:
             self.slicer.start(self.executable, self.profiles, job, name, postprocess)
         except (engine.EngineError, OSError, ValueError) as error:
-            self.say(str(error))
+            self.say_error(str(error))
         else:
             self.say("Slicing…")
         self.update_actions()
 
     def sliced(self, result: Result) -> None:
         self.set_result(result)
-        self.say("Sliced. Check the preview before printing.")
+        self.say("Sliced. Check the preview, then Export G-code, or open Device to send "
+                 "it to a printer.")
         self.show_tab(PREVIEW)
 
+    def say_error(self, message: str) -> None:
+        """A plain explanation, with the engine's own words one click away."""
+        plain = explain(message)
+        self.say(plain)
+        if plain != message:
+            self.show_details(message)
+
     def slice_failed(self, message: str) -> None:
-        self.say(message)
+        self.say_error(message)
         self.update_actions()
 
     def temperature_range(self, toolhead: int) -> tuple[int, int]:

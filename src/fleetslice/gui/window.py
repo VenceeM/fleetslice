@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 from fleetslice import checks, cut, engine, paint, presets, scene
 from fleetslice.gui import advice, theme
 from fleetslice.gui.chrome import Chrome
+from fleetslice.gui.comfort import Comfort
 from fleetslice.gui.device import DevicePage
 from fleetslice.gui.dialogs import CutDialog, ObjectDialog
 from fleetslice.gui.document import Document
@@ -32,14 +33,16 @@ from fleetslice.gui.widgets import scrolling
 from fleetslice.gui.workers import Workers
 
 
-class Window(Chrome, Files, Jobs, QMainWindow):
+class Window(Comfort, Chrome, Files, Jobs, QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("fleetslice")
-        self.setStyleSheet(theme.STYLE)
+        self.settings = QSettings("fleetslice", "fleetslice")
+        self.settings.setValue("theme", theme.apply(str(self.settings.value("theme", "dark"))))
+        self._dress()
         self.resize(1360, 860)
         self.setAcceptDrops(True)
-        self.settings = QSettings("fleetslice", "fleetslice")
+        self.had_saved_settings = presets.load_last() is not None
         self.result: Result | None = None
         self.project_path: Path | None = None
         self._check_cache: dict = {}
@@ -95,6 +98,9 @@ class Window(Chrome, Files, Jobs, QMainWindow):
 
         self.show_tab(PREPARE)
         self.load_engine(self.settings.value("orca"))
+        self.light_action.setChecked(self.settings.value("theme") == "light")
+        self.set_simple(str(self.settings.value("simple", "false")).lower() == "true")
+        self.recent_changed()
         self.mark_saved()
         self.refresh_scene()
         self.update_actions()
@@ -113,7 +119,7 @@ class Window(Chrome, Files, Jobs, QMainWindow):
         try:
             self.sidebar.set_engines(engine.load_engines(chosen))
         except (engine.EngineError, OSError, ValueError, KeyError) as error:
-            self.say(f"{error}. Use “Locate Orca…” to choose it.")
+            self.say_error(str(error))
         else:
             self.say("Add or drop a model to begin.")
             if last := presets.load_last():
@@ -137,7 +143,7 @@ class Window(Chrome, Files, Jobs, QMainWindow):
         try:
             self.document.plate.bed = scene.Bed.from_machine(self.sidebar.machine())
         except (engine.EngineError, KeyError, ValueError) as error:
-            self.say(f"This printer profile cannot be used: {error}")
+            self.say(f"This printer profile cannot be used; choose another. ({error})")
             return
         self.view.set_bed(self.document.plate.bed)
         self.objects.set_toolheads(self.document.plate.bed.toolheads)
@@ -280,6 +286,7 @@ class Window(Chrome, Files, Jobs, QMainWindow):
         self.view.editable = not busy
         if self.view.painting and not (preparing and document.plate.objects):
             self.set_painting(False)
+        self.explain_actions()
 
     # Tabs and editing
 
@@ -289,13 +296,13 @@ class Window(Chrome, Files, Jobs, QMainWindow):
         self.tabs.button(index).setChecked(True)
         self.pages.setCurrentIndex(1 if index == DEVICE else 0)
         preview = index == PREVIEW
+        for widget in self.edit_tools:  # hidden first, or the window grows to fit both
+            widget.setVisible(not preview)
         self.view.set_preview(preview)
         self.preview.setVisible(preview)
         self.preview.slider_column.setVisible(preview)
         self._show_notice_panel()
         self.empty.setVisible(index == PREPARE and not self.document.plate.objects)
-        for widget in self.edit_tools:
-            widget.setVisible(not preview)
         if index != PREPARE:
             self.set_painting(False)
         self.flat_action.setChecked(False)
@@ -340,7 +347,8 @@ class Window(Chrome, Files, Jobs, QMainWindow):
         with self.document.editing() as plate:
             left = plate.arrange(process=self.process_settings())
         if left:
-            self.say("No room for: " + ", ".join(item.name for item in left))
+            self.say("No room for: " + ", ".join(item.name for item in left)
+                     + ". Scale them down, or remove some and print them next.")
         else:
             self.say("Arranged.")
 

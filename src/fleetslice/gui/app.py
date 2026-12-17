@@ -13,5 +13,6 @@ def main() -> int:
     application.setStyle("Fusion")
     window = Window()
     window.show()
+    window.first_run()
     window.open_paths([Path(argument) for argument in sys.argv[1:]])
     return application.exec()

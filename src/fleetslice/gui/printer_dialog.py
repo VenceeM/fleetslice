@@ -24,6 +24,13 @@ MATERIALS = ("PLA", "PETG", "ABS", "ASA", "TPU", "PA", "PC", "PLA-CF", "PETG-CF"
 _NOT_ENTERED, _EMPTY = "(not entered)", "(empty)"
 DEFAULT_MODEL, DEFAULT_NOZZLE = "Snapmaker U1", "0.4"
 BAMBU_MODELS = ("Bambu Lab A1 mini", "Bambu Lab P1S", "Bambu Lab P2S")
+KIND_HELP = {
+    "moonraker": "Snapmaker U1 and other Klipper printers.",
+    "octoprint": "A printer run by OctoPrint. Make an API key in OctoPrint's settings.",
+    "prusalink": "A Prusa printer with PrusaLink. The user and password are on the printer.",
+    "bambu": "Bambu Lab A1 mini, P1S or P2S.",
+}
+ADDRESS_HELP = "The IP address is shown in the printer's network settings, e.g. 192.168.1.50."
 BAMBU_HELP = (
     "On the printer, turn on LAN Only mode and then Developer Mode, and read the access code "
     "there. Toolheads are the AMS slots in order, or the external spool."
@@ -64,7 +71,11 @@ class PrinterDialog(QDialog):
         self.secret_label = QLabel()
         form.addRow("Name", self.name)
         form.addRow("Kind", self.kind)
+        self.kind_help = hint()
+        form.addRow("", self.kind_help)
         form.addRow("Address", self.address)
+        self.address.setToolTip(ADDRESS_HELP)
+        form.addRow("", hint(ADDRESS_HELP))
         self.serial = QLineEdit(placeholderText="printed on the printer and shown in its settings")
         form.addRow("Serial number", self.serial)
         form.addRow("User", self.user)
@@ -125,6 +136,7 @@ class PrinterDialog(QDialog):
         self.form.setRowVisible(self.user, kind == "prusalink")
         self.form.setRowVisible(self.serial, kind == "bambu")
         self.bambu_help.setVisible(kind == "bambu")
+        self.kind_help.setText(KIND_HELP.get(kind, ""))
         self.form.setRowVisible(self.secret, kind in SECRET_LABELS)
         self.secret_label.setText(SECRET_LABELS.get(kind, "Secret"))
         kept = self.old and self.old.kind == kind and self.old.secret
@@ -230,7 +242,10 @@ class PrinterDialog(QDialog):
         def failed(error: Exception) -> None:
             self.save_button.setEnabled(True)
             text = str(error).replace(secret, "•••") if secret else str(error)
-            self.message.setText(f"No answer, so nothing was saved.\n{text}")
+            self.message.setText(
+                "No answer, so nothing was saved. Check that the printer is on, on the same "
+                f"network, and that the address is right.\n{text}"
+            )
 
         self.save_button.setEnabled(False)
         self.message.setText(f"Testing {address}…")

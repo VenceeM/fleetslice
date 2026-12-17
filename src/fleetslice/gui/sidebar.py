@@ -65,12 +65,15 @@ class Sidebar(QWidget):
         self.preset = combo()
         self.preset.setPlaceholderText("Saved presets")
         self.preset.activated.connect(lambda _: self._load_preset())
-        row = QHBoxLayout()
+        self.preset.setToolTip("Settings you saved earlier")
+        self.preset_row = QWidget()
+        row = QHBoxLayout(self.preset_row)
+        row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(self.preset, 1)
         row.addWidget(button("Save…", self._save_preset, tip="Save these settings as a preset"))
         self.delete_button = button("Delete", self._delete_preset, tip="Delete the chosen preset")
         row.addWidget(self.delete_button)
-        layout.addLayout(row)
+        layout.addWidget(self.preset_row)
 
         self.printer = combo()
         self.plate = combo(PLATES)
@@ -78,6 +81,8 @@ class Sidebar(QWidget):
         form = QFormLayout()
         form.addRow("Model", self.printer)
         form.addRow("Plate", self.plate)
+        form.labelForField(self.printer).setToolTip("The printer you are slicing for")
+        self.plate.setToolTip("The build plate that is on the printer now")
         layout.addLayout(form)
 
         layout.addWidget(heading("Filament"))
@@ -90,6 +95,7 @@ class Sidebar(QWidget):
             swatch.setToolTip(f"Colour of toolhead {index + 1}")
             self.swatches.append(swatch)
             self.filaments.append(combo())
+            self.filaments[-1].setToolTip(f"The filament loaded in toolhead {index + 1}")
             row = QHBoxLayout()
             row.addWidget(swatch)
             row.addWidget(self.filaments[-1], 1)
@@ -103,6 +109,7 @@ class Sidebar(QWidget):
         column = QVBoxLayout(process_page)
         column.setContentsMargins(6, 6, 2, 4)
         self.process = combo()
+        self.process.setToolTip("Quality preset: a smaller layer height is finer and slower")
         column.addWidget(self.process)
         self.panel = SettingsPanel(schema.PROCESS, schema.TABS)
         # Left alone these follow the materials, so choosing the preset's number is a choice.
@@ -125,6 +132,11 @@ class Sidebar(QWidget):
         self.tabs.setDocumentMode(True)
         self.tabs.addTab(process_page, "Process")
 
+        self.simple_note = hint("Simple mode shows the settings most people change. Turn it "
+                                "off in the View menu (Ctrl+M) to see them all.")
+        self.simple_note.hide()
+        column.addWidget(self.simple_note)
+
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(top)
@@ -139,6 +151,11 @@ class Sidebar(QWidget):
             self._paint(index)
         self._refresh_presets()
         self._mark()
+
+    def set_simple(self, simple: bool) -> None:
+        self.panel.set_simple(simple)
+        self.preset_row.setVisible(not simple)
+        self.simple_note.setVisible(simple)
 
     def _support_toolhead_chosen(self) -> None:
         """Settings restored for other toolheads must not survive a new choice."""

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from fleetslice import config, fleet
+from fleetslice.gui import theme
 from fleetslice.gui.widgets import button, hint, swatch_style
 
 _STATE_COLOURS = {
@@ -108,16 +109,19 @@ class PrinterCard(QFrame):
         self.pause_button = button("Pause", lambda: self.pause.emit(name))
         self.resume_button = button("Resume", lambda: self.resume.emit(name))
         self.cancel_button = button("Cancel print…", lambda: self.cancel.emit(name))
-        self.refresh_button = button("Check now", lambda: self.refresh.emit(name))
+        self.refresh_button = button("Check now", lambda: self.refresh.emit(name),
+                                     tip="Contact this printer once and show its status")
         self.camera_button = button("Camera", lambda: self.camera.emit(name),
                                     tip="Ask for one camera picture")
         row(self.refresh_button, self.camera_button, self.pause_button, self.resume_button,
             self.cancel_button)
-        self.bed_button = button("Bed is clear…", lambda: self.bed_clear.emit(name), "primary")
+        self.bed_button = button("Bed is clear…", lambda: self.bed_clear.emit(name), "primary",
+                                 "Say that the plate is empty. Needed before each queued start.")
         self.bed_label = _plain(hint())
         self.bed_label.setWordWrap(False)
         row(self.bed_button, self.bed_label)
         self.auto = QCheckBox("Auto-start queued prints")
+        self.auto.setToolTip("Let the dispatcher start queued prints here. Asks first.")
         self.auto.clicked.connect(lambda on: self.auto_start.emit(name, on))
         row(self.auto)
         self.upload_button = button("Upload G-code…", lambda: self.upload.emit(name),
@@ -133,7 +137,9 @@ class PrinterCard(QFrame):
         state = snapshot.state if snapshot else "not checked"
         self.badge.setText(f"● {_STATE_NAMES.get(state, state)}")
         self.badge.setStyleSheet(
-            f"color: {_STATE_COLOURS.get(state, '#9a9aa0')}; font-weight: 700;"
+            "color: "
+            f"{theme.MODIFIED if state == 'paused' else _STATE_COLOURS.get(state, '#8a8a92')};"
+            " font-weight: 700;"
         )
         nozzles = "/".join(f"{n:g}" for n in printer.nozzles)
         model = printer.model or "model not set (gets no queued jobs)"
@@ -177,7 +183,9 @@ class PrinterCard(QFrame):
             self.note.setText("Not contacted yet. Filament as entered.")
         self.bed_label.setText("Marked clear" if bed_marked else "Not marked clear")
         self.auto.setChecked(printer.auto_start)
-        self.auto.setStyleSheet("color: #ffb74d; font-weight: 600;" if printer.auto_start else "")
+        self.auto.setStyleSheet(
+            f"color: {theme.MODIFIED}; font-weight: 600;" if printer.auto_start else ""
+        )
         self.update_buttons()
         self.fit()
 
@@ -205,6 +213,10 @@ class PrinterCard(QFrame):
                        self.refresh_button, self.camera_button, self.bed_button):
             widget.setEnabled(free)
         self.upload_button.setEnabled(free and self.can_upload)
+        self.upload_button.setToolTip(
+            "Store the sliced plate on the printer without printing" if self.can_upload
+            else "Slice a plate in Prepare first, then upload it here."
+        )
         self.edit_button.setEnabled(free)
         self.remove_button.setEnabled(free)
 

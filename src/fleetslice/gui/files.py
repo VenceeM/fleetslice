@@ -6,6 +6,7 @@ from pathlib import Path
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from fleetslice import mesh, package, presets
+from fleetslice.gui import recent
 from fleetslice.gui.jobs import PREPARE
 
 MODEL_FILTER = "Models (*.stl *.obj *.3mf *.STL *.OBJ *.3MF)"
@@ -35,7 +36,11 @@ class Files:
             try:
                 added += self.document.add_file(path, self.objects.default_toolhead)
             except (mesh.MeshError, OSError) as error:
-                failed.append(str(error))
+                failed.append(f"Could not add {path.name}: {error}.")
+            else:
+                self.remember(path)
+        if not paths:
+            return
         if added:
             self.show_tab(PREPARE)
             names = ", ".join(item.name for item in added[:4])
@@ -50,7 +55,14 @@ class Files:
 
     def dropEvent(self, event) -> None:
         paths = [Path(u.toLocalFile()) for u in event.mimeData().urls()]
-        self.open_paths([p for p in paths if p.suffix.lower() in _DROPPABLE])
+        usable = [p for p in paths if p.suffix.lower() in _DROPPABLE]
+        self.open_paths(usable)
+        if paths and not usable:
+            self.say("Only STL, OBJ, 3MF and .fleetslice files can be added.")
+
+    def remember(self, path: Path) -> None:
+        recent.add(self.settings, [path])
+        self.recent_changed()
 
     def new_plate(self) -> None:
         self.document.clear()
@@ -77,6 +89,7 @@ class Files:
         problems += self.document.open_project(project)
         # Saving over a project that loaded only in part would lose the rest of it.
         self.project_path = None if problems else path
+        self.remember(path)
         self.mark_saved()
         self.show_tab(PREPARE)
         self.say(f"Opened {path.name}. " + "; ".join(problems))
@@ -105,6 +118,7 @@ class Files:
         else:
             self.project_path = path
             self.mark_saved()
+            self.remember(path)
             self.say(f"Saved {path}. The project refers to the model files; keep them.")
 
     def _confirm(self, question: str) -> bool:

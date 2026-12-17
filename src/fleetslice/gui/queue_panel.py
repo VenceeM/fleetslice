@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from fleetslice import fleet, print_queue
-from fleetslice.gui import waiting
+from fleetslice.gui import theme, waiting
 from fleetslice.gui.printer_dialog import parse_nozzles
 from fleetslice.gui.slicing import Result
 from fleetslice.gui.widgets import button, heading, hint
@@ -116,7 +116,7 @@ class QueuePanel(QWidget):
         column = QVBoxLayout(self)
         column.setContentsMargins(4, 8, 4, 4)
         self.warning = hint()
-        self.warning.setStyleSheet("color: #ffb74d;")
+        self.warning.setStyleSheet(f"color: {theme.MODIFIED};")
         self.warning.hide()
         column.addWidget(self.warning)
 
@@ -143,7 +143,10 @@ class QueuePanel(QWidget):
         row.addWidget(self.add_result_button)
         row.addWidget(button("Add G-code files…", self.choose_files))
         column.addLayout(row)
-        self.jobs = self._list(140)
+        self.no_jobs = hint("Nothing queued. Slice a plate and press “Add sliced plate”, or "
+                            "add G-code files.")
+        column.addWidget(self.no_jobs)
+        self.jobs = self._list(100)
         column.addWidget(self.jobs, 3)
         row = QHBoxLayout()
         self.retry_button = button("Release hold", self.retry)
@@ -154,7 +157,9 @@ class QueuePanel(QWidget):
         column.addLayout(row)
 
         column.addWidget(heading("History"))
-        self.history = self._list(70)
+        self.no_history = hint("Finished and failed prints are listed here.")
+        column.addWidget(self.no_history)
+        self.history = self._list(60)
         column.addWidget(self.history, 2)
         self.jobs.currentItemChanged.connect(lambda *_: self._update())
         self.attention.currentItemChanged.connect(lambda *_: self._update())
@@ -238,6 +243,8 @@ class QueuePanel(QWidget):
                      f"{run.job_name} on {run.printer}: {run.state} ({run.message})")
             for run in reversed(state.history[-200:])
         ])
+        self.no_jobs.setVisible(not state.jobs)
+        self.no_history.setVisible(not state.history)
         self._update()
 
     def set_fleet(self, snapshots: Mapping[str, fleet.Snapshot], dispatching: bool) -> None:
@@ -256,8 +263,14 @@ class QueuePanel(QWidget):
         job = self.state.jobs.get(self._chosen(self.jobs))
         self.retry_button.setEnabled(bool(job and job.held))
         self.remove_button.setEnabled(job is not None)
+        self.retry_button.setToolTip(
+            "Let the queue send this job again" if job and job.held
+            else "Select a job that is on hold first."
+        )
+        self.remove_button.setToolTip("" if job else "Select a job in the list first.")
         for widget in self.verdicts:
             widget.setEnabled(self._chosen(self.attention) is not None)
+            widget.setToolTip("" if widget.isEnabled() else "Select an entry above first.")
         self.add_result_button.setEnabled(self.result is not None)
         self.add_result_button.setToolTip("" if self.result else "Slice the plate first")
 

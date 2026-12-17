@@ -108,8 +108,12 @@ class DevicePage(QWidget):
         cards_side = QWidget()
         column = QVBoxLayout(cards_side)
         column.setContentsMargins(0, 0, 0, 0)
-        self.empty = hint("No printers yet. “Add printer…” saves one; nothing is searched for "
-                          "on your network.")
+        self.empty = hint(
+            "No printers yet. You only need one here to send files or follow prints; "
+            "slicing and exporting work without it.\n\nPress “Add printer…” and have the "
+            "printer's IP address ready (shown in its network settings). Nothing is searched "
+            "for on your network."
+        )
         column.addWidget(self.empty)
         column.addWidget(scrolling(self.grid), 1)
         splitter.addWidget(cards_side)
@@ -284,7 +288,8 @@ class DevicePage(QWidget):
         )
         self.dispatch_button.setEnabled(not monitor.stopping)
         self.dispatch_button.setStyleSheet(
-            "background: #009688;" if monitor.dispatching and not monitor.stopping else ""
+            "background: #009688; color: white;"
+            if monitor.dispatching and not monitor.stopping else ""
         )
         self.queue.set_fleet(self._with_settings(self.printers()), monitor.dispatching)
 
