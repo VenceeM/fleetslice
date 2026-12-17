@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from printbridge import costs, presets
+from fleetslice import costs, presets
 
 PRESET = presets.Preset(
     printer="U1",
@@ -17,7 +17,7 @@ PRESET = presets.Preset(
 
 @pytest.fixture(autouse=True)
 def config_folder(tmp_path, monkeypatch):
-    monkeypatch.setenv("PRINTBRIDGE_CONFIG", str(tmp_path / "config" / "printers.json"))
+    monkeypatch.setenv("FLEETSLICE_CONFIG", str(tmp_path / "config" / "printers.json"))
 
 
 def test_cost():

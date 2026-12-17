@@ -1,0 +1,367 @@
+"""The main window: Prepare, Preview and Device, around one plate."""
+
+from dataclasses import replace
+from pathlib import Path
+
+from PySide6.QtCore import QSettings, QTimer
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QMainWindow,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from fleetslice import checks, engine, paint, presets, scene
+from fleetslice.gui import advice, theme
+from fleetslice.gui.chrome import Chrome
+from fleetslice.gui.device import DevicePage
+from fleetslice.gui.document import Document
+from fleetslice.gui.files import Files
+from fleetslice.gui.jobs import DEVICE, PREPARE, PREVIEW, Jobs
+from fleetslice.gui.notices import NoticePanel
+from fleetslice.gui.objects import ObjectPanel
+from fleetslice.gui.paint_mode import PaintMode
+from fleetslice.gui.preview import Preview
+from fleetslice.gui.sidebar import Sidebar
+from fleetslice.gui.slicing import Result, Slicer
+from fleetslice.gui.viewport import Viewport
+from fleetslice.gui.widgets import scrolling
+from fleetslice.gui.workers import Workers
+
+
+class Window(Chrome, Files, Jobs, QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("fleetslice")
+        self.setStyleSheet(theme.STYLE)
+        self.resize(1360, 860)
+        self.setAcceptDrops(True)
+        self.settings = QSettings("fleetslice", "fleetslice")
+        self.executable: Path | None = None
+        self.result: Result | None = None
+        self.project_path: Path | None = None
+        self._check_cache: dict = {}
+        self._check_run = 0
+
+        self.document = Document()
+        self.sidebar = Sidebar()
+        self.objects = ObjectPanel(self.document)
+        self.sidebar.tabs.addTab(scrolling(self.objects), "Objects")
+        self.view = Viewport()
+        self.paint_mode = PaintMode(self.document, self.view)
+        self.sidebar.model_heads = self.model_heads
+        self.notices = NoticePanel()
+        self.preview = Preview(self.view)
+        self.device = DevicePage()
+        self.slicer = Slicer(self)
+        self.workers = Workers(self)
+        self.checker = QTimer(self, singleShot=True, interval=200)
+        self.checker.timeout.connect(self.run_checks)
+
+        self._make_actions()
+        central = QWidget()
+        root = QVBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(self._top_bar())
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self._workspace())
+        self.pages.addWidget(self.device)
+        root.addWidget(self.pages, 1)
+        root.addLayout(self._status_bar())
+        self.setCentralWidget(central)
+
+        self.document.changed.connect(self.plate_changed)
+        self.document.selection_changed.connect(self.selection_changed)
+        self.sidebar.changed.connect(self.settings_changed)
+        self.sidebar.printer_changed.connect(self.printer_changed)
+        self.objects.new_toolhead.currentIndexChanged.connect(self._default_toolhead)
+        self.view.picked.connect(self.document.select)
+        self.view.drag_started.connect(self.document.begin)
+        self.view.dragged.connect(self.drag)
+        self.view.drag_finished.connect(self.drag_finished)
+        self.view.face_picked.connect(self.lay_flat)
+        self.view.nudged.connect(self.nudge)
+        self.paint_mode.redraw.connect(self.draw_objects)
+        self.paint_mode.message.connect(self.say)
+        self.paint_mode.done.connect(lambda: self.set_painting(False))
+        self.notices.apply_requested.connect(self.sidebar.apply)
+        self.slicer.finished.connect(self.sliced)
+        self.slicer.failed.connect(self.slice_failed)
+
+        self.show_tab(PREPARE)
+        self.load_engine(self.settings.value("orca"))
+        self.mark_saved()
+        self.refresh_scene()
+        self.update_actions()
+
+    # Engine and settings
+
+    @property
+    def profiles(self) -> engine.Profiles | None:
+        return self.sidebar.profiles
+
+    def load_engine(self, chosen: str | None) -> None:
+        try:
+            executable = engine.find_executable(chosen)
+            profiles = engine.Profiles(engine.find_profiles(executable))
+            self.sidebar.set_profiles(profiles)
+        except (engine.EngineError, OSError, ValueError, KeyError) as error:
+            self.say(f"{error}. Use “Locate Orca…” to choose it.")
+        else:
+            self.executable = executable
+            self.say("Add or drop a model to begin.")
+            if last := presets.load_last():
+                missing = self.sidebar.restore(last)
+                self.objects.set_default_toolhead(self.sidebar.default_toolhead)
+                if missing:
+                    self.say("Some saved settings are no longer available: " + ", ".join(missing))
+        self.locate_button.setVisible(self.executable is None)
+        self.update_actions()
+
+    def choose_engine(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Snapmaker Orca program")
+        if path:
+            self.settings.setValue("orca", path)
+            self.load_engine(path)
+
+    def _default_toolhead(self, index: int) -> None:
+        self.sidebar.default_toolhead = index + 1
+
+    def printer_changed(self) -> None:
+        try:
+            self.document.plate.bed = scene.Bed.from_machine(self.sidebar.machine())
+        except (engine.EngineError, KeyError, ValueError) as error:
+            self.say(f"This printer profile cannot be used: {error}")
+            return
+        self.view.set_bed(self.document.plate.bed)
+
+    def model_heads(self) -> list[int]:
+        """Toolheads the objects print with, support aside."""
+        used = set().union(*(paint.used(item) for item in self.document.plate.objects))
+        return sorted(head for head in used if 1 <= head <= scene.TOOLHEADS) or [1]
+
+    def draw_objects(self, bad: set[int] = frozenset()) -> None:
+        # While painting, the selection is not tinted: it would falsify the colours.
+        selected = None if self.view.painting else self.document.selected
+        self.view.show_objects(self.document.plate.objects, selected, self.sidebar.colours, bad)
+
+    def settings_changed(self) -> None:
+        self.invalidate("Settings changed. Slice again.")
+        self.refresh_scene()
+
+    def plate_changed(self) -> None:
+        self.invalidate("The plate changed. Slice again.")
+        self.refresh_scene()
+
+    def selection_changed(self) -> None:
+        if self.document.selected and not self.view.painting:
+            self.sidebar.tabs.setCurrentIndex(1)
+        self.refresh_scene()
+
+    def invalidate(self, reason: str) -> None:
+        """G-code made before a change must not be exported or uploaded by mistake."""
+        if self.slicer.busy:  # it is slicing what was there before the change
+            self.slicer.cancel()
+            self.say(reason)
+            self.update_actions()
+        elif self.result:
+            self.set_result(None)
+            self.say(reason)
+
+    # Scene and warnings
+
+    def process_settings(self) -> dict:
+        return self.sidebar.resolved_process() if self.sidebar.ready() else {}
+
+    def refresh_scene(self) -> None:
+        plate = self.document.plate
+        process = self.process_settings()
+        bad = {id(item) for item in plate.out_of_bounds()}
+        bad |= {id(item) for pair in plate.overlaps() for item in pair}
+        self.draw_objects(bad)
+        self.paint_mode.set_colours(self.sidebar.colours)
+        self.sidebar.update_support_note()
+        area = None
+        if plate.objects and process:
+            try:
+                area = plate.tower_area(process)
+            except ValueError:
+                area = None
+        height = max((item.size[2] for item in plate.objects), default=0)
+        self.view.show_tower(area, height)
+        self.empty.setVisible(not plate.objects and self.tabs.checkedId() == PREPARE)
+        self._place_empty()
+        self.checker.start()
+        self.update_actions()
+
+    def run_checks(self) -> None:
+        self._check_run += 1
+        run = self._check_run
+        if not (self.sidebar.ready() and self.document.plate.objects):
+            self.notices.show_notices([])
+            return
+        source = self.document.plate
+        plate = scene.Plate(source.bed, [replace(item) for item in source.objects])
+        try:
+            process = self.sidebar.resolved_process()
+            filaments = {n: self.sidebar.resolved_filament(n) for n in range(1, 5)}
+        except engine.EngineError as error:
+            self.say(str(error))
+            return
+        plate_type = self.sidebar.plate.currentText()
+
+        def done(found: list[checks.Notice]) -> None:
+            if run == self._check_run:
+                self.notices.show_notices(found)
+                self._show_notice_panel()
+
+        self.workers.run(
+            lambda: advice.gather(
+                plate, process, filaments.__getitem__, plate_type, self._check_cache
+            ),
+            done,
+            lambda error: self.say(f"Could not check the plate: {error}"),
+        )
+
+    def update_actions(self) -> None:
+        busy = self.slicer.busy
+        document = self.document
+        preparing = self.tabs.checkedId() == PREPARE and not busy
+        chosen = document.selected is not None
+        for action, enabled in (
+            (self.add_action, not busy),
+            (self.new_action, not busy and bool(document.plate.objects)),
+            (self.open_project_action, not busy and self.profiles is not None),
+            (self.save_project_action, not busy and bool(document.plate.objects)),
+            (self.save_as_action, not busy and bool(document.plate.objects)),
+            (self.export_action, self.result is not None),
+            (self.engine_action, not busy),
+            (self.undo_action, not busy and document.can_undo()),
+            (self.redo_action, not busy and document.can_redo()),
+            (self.duplicate_action, preparing and chosen),
+            (self.delete_action, preparing and chosen),
+            (self.arrange_action, preparing and bool(document.plate.objects)),
+            (self.flat_action, preparing and bool(document.plate.objects)),
+            (self.paint_action, preparing and bool(document.plate.objects)),
+            (self.tower_action, not busy and self.sidebar.ready() and self.executable is not None),
+        ):
+            action.setEnabled(enabled)
+        sliceable = (
+            self.sidebar.ready() and self.executable is not None
+            and bool(document.plate.objects) and not document.plate.problems()
+        )
+        self.slice_action.setEnabled(not busy and sliceable)
+        self.slice_button.setText("Cancel slicing" if busy else "Slice plate")
+        self.slice_button.setEnabled(busy or sliceable)
+        self.tabs.button(PREVIEW).setEnabled(self.result is not None)
+        self.tab_actions[PREVIEW].setEnabled(self.result is not None)
+        self.sidebar.setEnabled(not busy)
+        self.view.editable = not busy
+        if self.view.painting and not (preparing and document.plate.objects):
+            self.set_painting(False)
+
+    # Tabs and editing
+
+    def show_tab(self, index: int) -> None:
+        if index == PREVIEW and not self.result:
+            index = PREPARE
+        self.tabs.button(index).setChecked(True)
+        self.pages.setCurrentIndex(1 if index == DEVICE else 0)
+        preview = index == PREVIEW
+        self.view.set_preview(preview)
+        self.preview.setVisible(preview)
+        self.preview.slider_column.setVisible(preview)
+        self._show_notice_panel()
+        self.empty.setVisible(index == PREPARE and not self.document.plate.objects)
+        for widget in self.edit_tools:
+            widget.setVisible(not preview)
+        if index != PREPARE:
+            self.set_painting(False)
+        self.flat_action.setChecked(False)
+        self.view.laying_flat = False
+        self.update_actions()
+
+    def _show_notice_panel(self) -> None:
+        self.notices.setVisible(self.tabs.checkedId() == PREPARE and bool(self.notices.notices))
+
+    def set_painting(self, on: bool) -> None:
+        if on == self.view.painting:
+            self.paint_action.setChecked(on)
+            return
+        if on:
+            self.flat_action.setChecked(False)
+            self.view.laying_flat = False
+        else:
+            self.paint_mode.release()
+        self.view.set_painting(on)
+        self.paint_mode.setVisible(on)
+        self.paint_action.setChecked(on)
+        self.refresh_scene()
+
+    def toggle_paint(self) -> None:
+        self.set_painting(not self.view.painting)
+
+    def drag(self, dx: float, dy: float) -> None:
+        if item := self.document.selected:
+            item.x += dx
+            item.y += dy
+            self.view.show_objects(
+                self.document.plate.objects, item, self.sidebar.colours, set()
+            )
+
+    def drag_finished(self) -> None:
+        self.document.commit()
+        self.refresh_scene()
+
+    def nudge(self, dx: float, dy: float) -> None:
+        if item := self.document.selected:
+            self.document.move(item.x + dx, item.y + dy)
+
+    def arrange(self) -> None:
+        with self.document.editing() as plate:
+            left = plate.arrange(process=self.process_settings())
+        if left:
+            self.say("No room for: " + ", ".join(item.name for item in left))
+        else:
+            self.say("Arranged.")
+
+    def toggle_flat(self) -> None:
+        # A button click leaves the action unchanged, the menu and shortcut toggle it.
+        on = not self.view.laying_flat
+        if on:
+            self.set_painting(False)
+        self.flat_action.setChecked(on)
+        self.view.laying_flat = on
+        self.say("Click the face that should rest on the bed. Esc cancels." if on else "")
+
+    def lay_flat(self, item: scene.PlateObject, face: int) -> None:
+        self.document.select(item)
+        self.document.lay_flat(item, face)
+        self.toggle_flat()
+
+    def escape(self) -> None:
+        if self.view.laying_flat:
+            self.toggle_flat()
+        elif self.view.painting:
+            self.set_painting(False)
+        else:
+            self.document.select(None)
+
+    # Closing
+
+    def closeEvent(self, event) -> None:
+        if not self.confirm_close():
+            event.ignore()
+            return
+        self.device.shutdown()
+        self.slicer.cancel()
+        if self.sidebar.ready():
+            try:
+                presets.save_last(self.sidebar.current())
+            except OSError:
+                pass
+        self.checker.stop()
+        self.set_result(None)
+        super().closeEvent(event)

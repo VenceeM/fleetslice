@@ -1,15 +1,15 @@
-# printbridge
+# fleetslice
 
 A slicer for the Snapmaker U1, with a dashboard and print queue for several printers. A print is
 only ever started by the queue, and only under the rules below.
 Written in Python with PySide6. The slicing itself is done by an installed
-[Snapmaker Orca](https://github.com/Snapmaker/OrcaSlicer/releases); printbridge is the window
+[Snapmaker Orca](https://github.com/Snapmaker/OrcaSlicer/releases); fleetslice is the window
 around it.
 
-    uv run printbridge-gui [model or project files]
+    uv run fleetslice-gui [model or project files]
 
 Install [uv](https://docs.astral.sh/uv/) first. If Orca is not found, use "Locate Orca…" or set
-`PRINTBRIDGE_ORCA` to its program.
+`FLEETSLICE_ORCA` to its program.
 
 ## What the window does
 
@@ -73,7 +73,7 @@ leaves out, not override what it says.
 **Also**
 
 - Named setting presets; the last settings are restored on start.
-- Projects (`.pbproj`) keep the settings and layout. They refer to the model files rather than
+- Projects (`.fleetslice`) keep the settings and layout. They refer to the model files rather than
   containing them, so keep those files.
 - Closing with unsaved changes to the plate asks whether to save them.
 - Slicing is refused if a material's bed temperature is 0 °C on the chosen plate.
@@ -122,18 +122,18 @@ Defaults are the U1 with 0.4 mm nozzles: 0.20mm Standard, Generic PLA, Textured 
 
 ## Command line
 
-    uv run printbridge add u1 192.168.1.50
-    uv run printbridge list
-    uv run printbridge status u1
-    uv run printbridge upload u1 model.gcode
-    uv run printbridge watch u1 ~/gcode
-    uv run printbridge slice model.stl --out ~/gcode
-    uv run printbridge fleet
-    uv run printbridge queue list
-    uv run printbridge dispatch
+    uv run fleetslice add u1 192.168.1.50
+    uv run fleetslice list
+    uv run fleetslice status u1
+    uv run fleetslice upload u1 model.gcode
+    uv run fleetslice watch u1 ~/gcode
+    uv run fleetslice slice model.stl --out ~/gcode
+    uv run fleetslice fleet
+    uv run fleetslice queue list
+    uv run fleetslice dispatch
 
 `add` also takes `--kind octoprint` or `--kind prusalink`. Secrets are asked for, or read from
-`PRINTBRIDGE_API_KEY` or `PRINTBRIDGE_PASSWORD`, never taken as arguments. They are stored in
+`FLEETSLICE_API_KEY` or `FLEETSLICE_PASSWORD`, never taken as arguments. They are stored in
 your user config folder, readable only by you on Linux and macOS. Traffic to printers is plain
 HTTP unless you give an `https://` address, so keep printers off the internet.
 
@@ -142,5 +142,5 @@ HTTP unless you give an `https://` address, so keep printers off the internet.
     uv run pytest
     uv run ruff check
 
-A new printer brand is one module in `src/printbridge/connectors/` that implements `Connector`,
-plus an entry in `CONNECTORS`. The window lives in `src/printbridge/gui/`.
+A new printer brand is one module in `src/fleetslice/connectors/` that implements `Connector`,
+plus an entry in `CONNECTORS`. The window lives in `src/fleetslice/gui/`.

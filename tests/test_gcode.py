@@ -1,6 +1,6 @@
 import numpy as np
 
-from printbridge import gcode
+from fleetslice import gcode
 
 SAMPLE = """\
 G1 X0 Y0 Z0.2

@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from printbridge import automation, engine
-from printbridge.connectors import FileOnPrinter, PrinterError, PrintStarted
+from fleetslice import automation, engine
+from fleetslice.connectors import FileOnPrinter, PrinterError, PrintStarted
 
 
 class FakeConnector:

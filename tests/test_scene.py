@@ -4,7 +4,7 @@ import zipfile
 import numpy as np
 import pytest
 
-from printbridge import engine, mesh, scene
+from fleetslice import engine, mesh, scene
 
 CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 

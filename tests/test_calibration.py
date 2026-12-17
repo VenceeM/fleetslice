@@ -1,6 +1,6 @@
 import pytest
 
-from printbridge import calibration, mesh
+from fleetslice import calibration, mesh
 
 
 def sliced(levels, extra=""):

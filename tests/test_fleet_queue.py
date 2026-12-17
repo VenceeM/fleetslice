@@ -6,8 +6,8 @@ import threading
 
 import pytest
 
-from printbridge import cli, config, fleet, print_queue
-from printbridge.connectors import (
+from fleetslice import cli, config, fleet, print_queue
+from fleetslice.connectors import (
     Filament,
     NotSent,
     PrinterError,
@@ -15,7 +15,7 @@ from printbridge.connectors import (
     Status,
     Unconfirmed,
 )
-from printbridge.print_queue import Dispatcher, PrintQueue, QueueBusy, QueueError
+from fleetslice.print_queue import Dispatcher, PrintQueue, QueueBusy, QueueError
 
 PLA = Filament("PLA", "#FFFFFF")
 
@@ -125,7 +125,7 @@ def gcode(material="PLA", model="Snapmaker U1", used="100.0, 0.00"):
 
 @pytest.fixture
 def rig(tmp_path, monkeypatch):
-    monkeypatch.setenv("PRINTBRIDGE_CONFIG", str(tmp_path / "printers.json"))
+    monkeypatch.setenv("FLEETSLICE_CONFIG", str(tmp_path / "printers.json"))
     return Rig(tmp_path)
 
 
@@ -309,7 +309,7 @@ def test_only_one_dispatcher_per_queue(rig):
         with pytest.raises(QueueBusy):
             rig.dispatcher().__enter__()
         code = (
-            "import sys; from pathlib import Path; from printbridge import print_queue as q\n"
+            "import sys; from pathlib import Path; from fleetslice import print_queue as q\n"
             "try:\n"
             "    q.Dispatcher(q.PrintQueue(Path(sys.argv[1]))).__enter__()\n"
             "except q.QueueBusy:\n"

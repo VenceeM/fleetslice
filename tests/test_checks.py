@@ -1,6 +1,6 @@
 import numpy as np
 
-from printbridge import calibration, checks
+from fleetslice import calibration, checks
 
 BED = (270.0, 270.0, 270.0)
 PLA = {

@@ -2,9 +2,9 @@
 
 import numpy as np
 
-from printbridge import gcode, presets, scene
-from printbridge.gui import advice, colouring, picking
-from printbridge.gui.document import Document
+from fleetslice import gcode, presets, scene
+from fleetslice.gui import advice, colouring, picking
+from fleetslice.gui.document import Document
 
 
 def box(size=10.0):
@@ -63,20 +63,20 @@ def test_project_keeps_the_layout(tmp_path):
         document.selected.rotation = (0.0, 0.0, 45.0)
         document.selected.scale = (2.0, 2.0, 2.0)
     settings = presets.Preset("p", "q", "r", ("f",), ("#000000",))
-    presets.save_project(tmp_path / "x.pbproj", document.project(settings))
+    presets.save_project(tmp_path / "x.fleetslice", document.project(settings))
     other = Document()
-    assert other.open_project(presets.load_project(tmp_path / "x.pbproj")) == []
+    assert other.open_project(presets.load_project(tmp_path / "x.fleetslice")) == []
 
     def layout(objects):
         return [(o.x, o.y, o.rotation, o.scale, o.toolhead) for o in objects]
 
     assert layout(other.plate.objects) == layout(document.plate.objects)
     model.unlink()
-    assert other.open_project(presets.load_project(tmp_path / "x.pbproj"))
+    assert other.open_project(presets.load_project(tmp_path / "x.fleetslice"))
 
 
 def test_last_settings_round_trip(tmp_path, monkeypatch):
-    monkeypatch.setenv("PRINTBRIDGE_CONFIG", str(tmp_path / "printers.json"))
+    monkeypatch.setenv("FLEETSLICE_CONFIG", str(tmp_path / "printers.json"))
     assert presets.load_last() is None
     preset = presets.Preset("p", "q", "r", ("f",), ("#000000",), overrides={"wall_loops": "4"})
     presets.save_last(preset)

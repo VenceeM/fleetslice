@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pytest
 
-from printbridge import engine, mesh
+from fleetslice import engine, mesh
 
 TRIANGLE = [[0, 0, 0], [10, 0, 0], [0, 10, 5]]
 

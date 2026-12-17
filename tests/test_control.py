@@ -7,10 +7,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 
-from printbridge.connectors import Filament, NotSent, PrinterError, Unconfirmed
-from printbridge.connectors.moonraker import Moonraker
-from printbridge.connectors.octoprint import OctoPrint
-from printbridge.connectors.prusalink import PrusaLink
+from fleetslice.connectors import Filament, NotSent, PrinterError, Unconfirmed
+from fleetslice.connectors.moonraker import Moonraker
+from fleetslice.connectors.octoprint import OctoPrint
+from fleetslice.connectors.prusalink import PrusaLink
 
 JPEG = {"Content-Type": "image/jpeg"}
 

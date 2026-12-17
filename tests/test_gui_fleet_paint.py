@@ -5,10 +5,10 @@ import os
 import numpy as np
 import pytest
 
-from printbridge import config, engine, fleet, paint, presets, print_queue
-from printbridge.connectors import Filament, Status
-from printbridge.gui import waiting
-from printbridge.gui.document import Document
+from fleetslice import config, engine, fleet, paint, presets, print_queue
+from fleetslice.connectors import Filament, Status
+from fleetslice.gui import waiting
+from fleetslice.gui.document import Document
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 
@@ -53,12 +53,12 @@ def test_painting_is_saved_in_projects_and_misfits_are_reported(tmp_path):
     (item,) = document.add_file(model)
     paint.paint_faces(item, [1, 3], 4)
     settings = presets.Preset("p", "q", "r", ("f",), ("#000000",))
-    presets.save_project(tmp_path / "x.pbproj", document.project(settings))
+    presets.save_project(tmp_path / "x.fleetslice", document.project(settings))
     other = Document()
-    assert other.open_project(presets.load_project(tmp_path / "x.pbproj")) == []
+    assert other.open_project(presets.load_project(tmp_path / "x.fleetslice")) == []
     assert other.plate.objects[0].paint == item.paint
     model.write_text("v 0 0 0\nv 10 0 0\nv 0 10 0\nf 1 2 3\n")
-    problems = other.open_project(presets.load_project(tmp_path / "x.pbproj"))
+    problems = other.open_project(presets.load_project(tmp_path / "x.fleetslice"))
     assert "painting" in problems[0] and other.plate.objects[0].paint == {}
 
 
@@ -75,8 +75,8 @@ class Profiles:
 
 
 def test_support_choices(application, tmp_path, monkeypatch):
-    monkeypatch.setenv("PRINTBRIDGE_CONFIG", str(tmp_path / "printers.json"))
-    from printbridge.gui.sidebar import Sidebar
+    monkeypatch.setenv("FLEETSLICE_CONFIG", str(tmp_path / "printers.json"))
+    from fleetslice.gui.sidebar import Sidebar
 
     sidebar = Sidebar()
     sidebar.set_profiles(Profiles())
@@ -121,8 +121,8 @@ def test_waiting_reasons():
 
 
 def test_the_device_tab_contacts_nothing_by_itself(application, tmp_path, monkeypatch):
-    monkeypatch.setenv("PRINTBRIDGE_CONFIG", str(tmp_path / "printers.json"))
-    from printbridge.gui.device import DevicePage
+    monkeypatch.setenv("FLEETSLICE_CONFIG", str(tmp_path / "printers.json"))
+    from fleetslice.gui.device import DevicePage
 
     config.save({"u1": config.Printer("moonraker", "http://127.0.0.1:9", model="Snapmaker U1")})
     page = DevicePage()
@@ -135,9 +135,9 @@ def test_the_device_tab_contacts_nothing_by_itself(application, tmp_path, monkey
 def test_saving_a_printer_does_not_undo_auto_start_turned_off_meanwhile(
     application, tmp_path, monkeypatch
 ):
-    from printbridge.gui.printer_dialog import PrinterDialog
+    from fleetslice.gui.printer_dialog import PrinterDialog
 
-    monkeypatch.setenv("PRINTBRIDGE_CONFIG", str(tmp_path / "printers.json"))
+    monkeypatch.setenv("FLEETSLICE_CONFIG", str(tmp_path / "printers.json"))
     config.save({"u1": config.Printer("moonraker", "http://127.0.0.1:1", auto_start=True)})
     dialog = PrinterDialog(None, "u1")
     config.update("u1", auto_start=False)  # from the command line, while the dialog is open

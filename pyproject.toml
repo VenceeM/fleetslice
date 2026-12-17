@@ -1,5 +1,5 @@
 [project]
-name = "printbridge"
+name = "fleetslice"
 version = "0.1.0"
 description = "Send sliced files to 3D printers of different brands"
 readme = "README.md"
@@ -14,8 +14,8 @@ dependencies = [
 ]
 
 [project.scripts]
-printbridge = "printbridge.cli:main"
-printbridge-gui = "printbridge.gui.app:main"
+fleetslice = "fleetslice.cli:main"
+fleetslice-gui = "fleetslice.gui.app:main"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6"]

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from test_scene import box
 
-from printbridge import engine, gcode, mesh, paint, presets, scene
+from fleetslice import engine, gcode, mesh, paint, presets, scene
 
 
 def painted_area(item, head):
@@ -128,14 +128,14 @@ def test_paint_survives_transforms_duplicate_export_and_project(tmp_path):
     placement = presets.Placement(0, 0, "a", item.x, item.y, toolhead=1, paint=item.paint)
     settings = presets.Preset("U1", "P", "Textured PEI Plate", ("PLA",), ("#000000",))
     project = presets.Project(settings, (model,), (placement,))
-    presets.save_project(tmp_path / "p.pbproj", project)
-    assert presets.load_project(tmp_path / "p.pbproj").objects[0].paint == item.paint
+    presets.save_project(tmp_path / "p.fleetslice", project)
+    assert presets.load_project(tmp_path / "p.fleetslice").objects[0].paint == item.paint
 
-    data = json.loads((tmp_path / "p.pbproj").read_text())
+    data = json.loads((tmp_path / "p.fleetslice").read_text())
     data["objects"][0]["paint"] = {"0": "nonsense"}
-    (tmp_path / "p.pbproj").write_text(json.dumps(data))
+    (tmp_path / "p.fleetslice").write_text(json.dumps(data))
     with pytest.raises(presets.PresetError):
-        presets.load_project(tmp_path / "p.pbproj")
+        presets.load_project(tmp_path / "p.fleetslice")
 
 
 def test_prusa_painting_is_read_and_damaged_codes_skipped(tmp_path):

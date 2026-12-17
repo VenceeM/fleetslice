@@ -5,11 +5,11 @@ import re
 import httpx
 import pytest
 
-from printbridge import cli, config
-from printbridge.connectors import FileOnPrinter, PrinterError, PrintStarted
-from printbridge.connectors.moonraker import Moonraker
-from printbridge.connectors.octoprint import OctoPrint
-from printbridge.connectors.prusalink import PrusaLink
+from fleetslice import cli, config
+from fleetslice.connectors import FileOnPrinter, PrinterError, PrintStarted
+from fleetslice.connectors.moonraker import Moonraker
+from fleetslice.connectors.octoprint import OctoPrint
+from fleetslice.connectors.prusalink import PrusaLink
 
 KEY = "s3cret-key"
 CHALLENGE = {"WWW-Authenticate": 'Digest realm="Printer", nonce="abc", qop="auth"'}
@@ -172,7 +172,7 @@ def test_bad_key_is_rejected_without_quoting_it():
 
 def test_secret_is_saved_privately_and_old_configs_load(tmp_path, monkeypatch):
     path = tmp_path / "printers.json"
-    monkeypatch.setenv("PRINTBRIDGE_CONFIG", str(path))
+    monkeypatch.setenv("FLEETSLICE_CONFIG", str(path))
     path.write_text(json.dumps({"u1": {"kind": "moonraker", "url": "http://u1:7125"}}))
     assert config.load()["u1"].secret is None
     printers = config.load() | {"o": config.Printer("octoprint", "http://o", secret=KEY)}
@@ -186,7 +186,7 @@ def test_secret_is_saved_privately_and_old_configs_load(tmp_path, monkeypatch):
 
 
 def test_list_does_not_show_secrets(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("PRINTBRIDGE_CONFIG", str(tmp_path / "printers.json"))
+    monkeypatch.setenv("FLEETSLICE_CONFIG", str(tmp_path / "printers.json"))
     config.save({"o": config.Printer("octoprint", "http://o", secret=KEY)})
     assert cli.main(["list"]) == 0
     assert KEY not in capsys.readouterr().out

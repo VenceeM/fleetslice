@@ -7,16 +7,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from printbridge import calibration, engine, mesh, presets, scene
+from fleetslice import calibration, engine, mesh, presets, scene
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
-from printbridge.gui.document import Document  # noqa: E402
-from printbridge.gui.files import Files  # noqa: E402
-from printbridge.gui.sidebar import Sidebar  # noqa: E402
-from printbridge.gui.window import Window  # noqa: E402
+from fleetslice.gui.document import Document  # noqa: E402
+from fleetslice.gui.files import Files  # noqa: E402
+from fleetslice.gui.sidebar import Sidebar  # noqa: E402
+from fleetslice.gui.window import Window  # noqa: E402
 
 MODEL = "v 0 0 0\nv 10 0 0\nv 0 10 0\nv 0 0 10\nf 1 3 2\nf 1 2 4\nf 2 3 4\nf 3 1 4\n"
 
@@ -147,7 +147,7 @@ def test_damaged_project_layout_is_refused(tmp_path, field, value):
                  "scale": [1, 1, 1], "mirrored": [0, 0, 0], "toolhead": 1, field: value}
     settings = {"printer": "a", "process": "b", "plate": "c", "filaments": ["f"],
                 "colours": ["#000000"]}
-    path = tmp_path / "x.pbproj"
+    path = tmp_path / "x.fleetslice"
     path.write_text(json.dumps(
         {"settings": settings, "models": ["a.stl"], "objects": [placement]}
     ))

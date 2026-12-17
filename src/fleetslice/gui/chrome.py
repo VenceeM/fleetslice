@@ -1,0 +1,205 @@
+"""The window's actions, menus, toolbars and empty-plate prompt."""
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QMessageBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from fleetslice.gui.widgets import button
+
+
+class Chrome:
+    """Mixed into the main window."""
+
+    def _action(self, text: str, slot, shortcut: str | QKeySequence.StandardKey = "") -> QAction:
+        action = QAction(text, self)
+        action.triggered.connect(lambda _=False: slot())
+        if shortcut:
+            action.setShortcut(QKeySequence(shortcut))
+            action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        self.addAction(action)
+        return action
+
+    def _make_actions(self) -> None:
+        key = QKeySequence.StandardKey
+        document = self.document
+        self.add_action = self._action("Add model…", self.choose_models, key.Open)
+        self.new_action = self._action("New plate", self.new_plate, key.New)
+        self.open_project_action = self._action(
+            "Open project…", self.choose_project, "Ctrl+Shift+O"
+        )
+        self.save_project_action = self._action("Save project", self.save_project, key.Save)
+        self.save_as_action = self._action(
+            "Save project as…", lambda: self.save_project(ask=True), "Ctrl+Shift+S"
+        )
+        self.export_action = self._action("Export G-code…", self.export, "Ctrl+E")
+        self.engine_action = self._action("Locate Snapmaker Orca…", self.choose_engine)
+        self.quit_action = self._action("Quit", self.close, "Ctrl+Q")
+        self.undo_action = self._action("Undo", document.undo, key.Undo)
+        self.redo_action = self._action("Redo", document.redo, "Ctrl+Shift+Z")
+        self.redo_action.setShortcuts([QKeySequence("Ctrl+Shift+Z"), QKeySequence("Ctrl+Y")])
+        self.duplicate_action = self._action("Duplicate", document.duplicate, "Ctrl+D")
+        self.delete_action = self._action("Delete", document.delete, key.Delete)
+        self.delete_action.setShortcuts([QKeySequence("Del"), QKeySequence("Backspace")])
+        self.arrange_action = self._action("Arrange", self.arrange, "A")
+        self.flat_action = self._action("Lay flat on a face", self.toggle_flat, "F")
+        self.flat_action.setCheckable(True)
+        self.paint_action = self._action("Paint toolheads", self.toggle_paint, "P")
+        self.paint_action.setCheckable(True)
+        self.escape_action = self._action("Cancel / deselect", self.escape, "Esc")
+        self.view_action = self._action("Reset view", self.view.reset_camera, "0")
+        self.top_action = self._action("Top view", self.view.top_view, "7")
+        self.slice_action = self._action("Slice plate", self.slice, "Ctrl+R")
+        self.tower_action = self._action("Temperature tower…", self.temperature_tower)
+        self.tab_actions = [
+            self._action(name, lambda i=index: self.show_tab(i), f"Ctrl+{index + 1}")
+            for index, name in enumerate(("Prepare", "Preview", "Device"))
+        ]
+        self.shortcuts_action = self._action("Keyboard and mouse…", self.show_shortcuts, "F1")
+
+    def _menu(self, title: str, actions: list[QAction | None]) -> QWidget:
+        widget = button(title, lambda: None, "flat")
+        menu = QMenu(widget)
+        for action in actions:
+            menu.addAction(action) if action else menu.addSeparator()
+        widget.setMenu(menu)
+        return widget
+
+    def _tool(self, action: QAction, text: str, name: str = "flat") -> QWidget:
+        """A button that follows an action's enabled and checked state."""
+        widget = button(text, action.trigger, name)
+        keys = action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+        widget.setToolTip(f"{action.text().rstrip('…')} ({keys})" if keys else action.text())
+        widget.setCheckable(action.isCheckable())
+
+        def follow() -> None:
+            widget.setEnabled(action.isEnabled())
+            widget.setChecked(action.isChecked())
+
+        action.changed.connect(follow)
+        widget.clicked.connect(lambda _=False: follow())
+        follow()
+        return widget
+
+    def _top_bar(self) -> QWidget:
+        top = QWidget(objectName="topbar")
+        top.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        bar = QHBoxLayout(top)
+        bar.setContentsMargins(8, 4, 8, 4)
+        bar.addWidget(self._menu("File ▾", [
+            self.new_action, self.add_action, None, self.open_project_action,
+            self.save_project_action, self.save_as_action, None, self.export_action,
+            self.engine_action, None, self.quit_action,
+        ]))
+        bar.addWidget(self._menu("Calibration ▾", [self.tower_action]))
+        bar.addWidget(self._menu("Help ▾", [self.shortcuts_action]))
+        bar.addWidget(self._tool(self.undo_action, "↶ Undo"))
+        bar.addWidget(self._tool(self.redo_action, "↷ Redo"))
+        bar.addStretch()
+        self.tabs = QButtonGroup(self)
+        for index, label in enumerate(("Prepare", "Preview", "Device")):
+            tab = button(label, lambda i=index: self.show_tab(i), "tab")
+            tab.setCheckable(True)
+            self.tabs.addButton(tab, index)
+            bar.addWidget(tab)
+        bar.addStretch()
+        self.slice_button = button("Slice plate", self.slice_or_cancel, "primary", "Ctrl+R")
+        self.slice_button.setMinimumWidth(120)
+        bar.addWidget(self.slice_button)
+        bar.addWidget(self._tool(self.export_action, "Export G-code", ""))
+        return top
+
+    def _view_bar(self) -> QWidget:
+        holder = QWidget(objectName="viewbar")
+        holder.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        bar = QHBoxLayout(holder)
+        bar.setContentsMargins(8, 3, 8, 3)
+        self.edit_tools = [
+            self._tool(self.add_action, "+ Add"),
+            self._tool(self.arrange_action, "Arrange"),
+            self._tool(self.flat_action, "Lay flat"),
+            self._tool(self.paint_action, "Paint"),
+            self._tool(self.duplicate_action, "Duplicate"),
+            self._tool(self.delete_action, "Delete"),
+        ]
+        for widget in self.edit_tools:
+            bar.addWidget(widget)
+        bar.addStretch()
+        bar.addWidget(self._tool(self.top_action, "Top"))
+        bar.addWidget(self._tool(self.view_action, "Reset view"))
+        return holder
+
+    def _workspace(self) -> QWidget:
+        page = QWidget()
+        row = QHBoxLayout(page)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.addWidget(self.sidebar)
+        stage = QVBoxLayout()
+        stage.setSpacing(0)
+        stage.addWidget(self._view_bar())
+        stage.addWidget(self.paint_mode)
+        stage.addWidget(self.view, 1)
+        stage.addWidget(self.notices)
+        row.addLayout(stage, 1)
+        row.addWidget(self.preview.slider_column)
+        row.addWidget(self.preview)
+
+        # Shown over the empty plate.
+        self.empty = QFrame(self.view, objectName="empty")
+        inner = QVBoxLayout(self.empty)
+        inner.setContentsMargins(30, 20, 30, 20)
+        title = QLabel("Drop STL, OBJ or 3MF files here")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        inner.addWidget(title)
+        inner.addWidget(button("Add model…", self.choose_models, "primary"))
+        inner.addWidget(button("Open project…", self.choose_project))
+        self.view.installEventFilter(self)
+        return page
+
+    def _status_bar(self) -> QHBoxLayout:
+        status = QHBoxLayout()
+        status.setContentsMargins(10, 3, 10, 5)
+        self.message = QLabel()
+        self.message.setTextFormat(Qt.TextFormat.PlainText)
+        self.message.setWordWrap(True)
+        status.addWidget(self.message, 1)
+        self.locate_button = button("Locate Orca…", self.choose_engine)
+        status.addWidget(self.locate_button)
+        return status
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.view and event.type() == event.Type.Resize:
+            self._place_empty()
+        return super().eventFilter(watched, event)
+
+    def _place_empty(self) -> None:
+        self.empty.adjustSize()
+        self.empty.move(
+            (self.view.width() - self.empty.width()) // 2,
+            (self.view.height() - self.empty.height()) // 2,
+        )
+
+    def say(self, text: str) -> None:
+        self.message.setText(text)
+
+    def show_shortcuts(self) -> None:
+        rows = "".join(
+            f"<tr><td><b>{a.shortcut().toString(QKeySequence.SequenceFormat.NativeText)}</b>"
+            f"&nbsp;&nbsp;</td><td>{a.text().rstrip('…')}</td></tr>"
+            for a in self.actions() if not a.shortcut().isEmpty()
+        )
+        QMessageBox.information(
+            self, "Keyboard and mouse",
+            f"<table>{rows}<tr><td><b>Arrows</b></td><td>Move selection 1 mm "
+            "(Shift: 10 mm)</td></tr></table><p>Drag an object to move it. Drag empty space "
+            "to turn the view, right-drag to pan, wheel to zoom.</p>",
+        )
