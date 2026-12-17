@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from printbridge import config, scene
+from printbridge import config, engine, mesh, paint, scene
 from printbridge.costs import Prices
 
 
@@ -40,6 +40,7 @@ class Placement:
     scale: tuple[float, float, float] = (1.0, 1.0, 1.0)
     mirrored: tuple[bool, bool, bool] = (False, False, False)
     toolhead: int = 1
+    paint: Mapping[int, str] = field(default_factory=dict)  # PlateObject.paint
 
 
 @dataclass(frozen=True)
@@ -108,7 +109,7 @@ def save_project(path: Path, project: Project) -> None:
         inside = model.is_relative_to(folder)
         models.append(model.relative_to(folder).as_posix() if inside else str(model))
     settings = asdict(project.settings) | {"overrides": dict(project.settings.overrides)}
-    objects = [asdict(placement) for placement in project.objects]
+    objects = [asdict(p) | {"paint": dict(p.paint)} for p in project.objects]
     _write(path, {"version": 1, "settings": settings, "models": models, "objects": objects})
 
 
@@ -120,7 +121,7 @@ def load_project(path: Path) -> Project:
         raise PresetError(f"{path.name}: the model list is damaged")
     try:
         objects = tuple(_placement(item, len(models)) for item in data.get("objects", []))
-    except (KeyError, TypeError, ValueError, OverflowError) as error:
+    except (KeyError, TypeError, ValueError, OverflowError, AttributeError) as error:
         raise PresetError(f"{path.name}: the object layout is damaged") from error
     return Project(
         _preset(data.get("settings")), tuple(path.parent / model for model in models), objects
@@ -144,6 +145,7 @@ def _placement(fields, models: int) -> Placement:
         triple("scale", float),
         triple("mirrored", bool),
         int(fields["toolhead"]),
+        {int(face): paint.normalise(code) for face, code in fields.get("paint", {}).items()},
     )
     numbers = [placement.x, placement.y, *placement.rotation, *placement.scale]
     if not (
@@ -152,6 +154,7 @@ def _placement(fields, models: int) -> Placement:
         and all(math.isfinite(value) and abs(value) <= 1e5 for value in numbers)
         and min(placement.scale) > 0
         and 1 <= placement.toolhead <= scene.TOOLHEADS
+        and all(0 <= face < mesh.MAX_TRIANGLES for face in placement.paint)
     ):
         raise ValueError("placement")
     return placement
@@ -191,7 +194,13 @@ def _preset(fields) -> Preset:
             and all(isinstance(value, str) for value in overrides.values())
         ):
             raise PresetError("damaged preset")
-        return Preset(*texts, tuple(filaments), tuple(colours), toolhead, dict(overrides))
+        # A support setting the engine would reject is dropped, not passed on.
+        kept = {
+            key: value
+            for key, value in overrides.items()
+            if key not in engine.SUPPORT_SETTINGS or engine.valid_support_setting(key, value)
+        }
+        return Preset(*texts, tuple(filaments), tuple(colours), toolhead, kept)
     except (KeyError, TypeError, AttributeError) as error:
         raise PresetError("damaged preset") from error
 

@@ -2,6 +2,7 @@
 
 import re
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
@@ -51,16 +52,47 @@ class OctoPrint(HttpConnector):
             heaters = reply.json().get("temperature", {}) if reply.is_success else {}
             tools = sorted(key for key in heaters if re.fullmatch(r"tool\d+", key))
             labels = {key: f"T{key[4:]}" for key in tools} | {"bed": "bed"}
+            state = plain_state(job["state"])
+            filename = job["job"]["file"].get("name")
+            progress = job["progress"]
+            completion = progress.get("completion") or 0
+            # OctoPrint goes back to "Operational" after a print, keeping the job loaded.
+            if state == "standby" and filename and completion >= 100:
+                state = "complete"
             return Status(
-                state=plain_state(job["state"]),
-                filename=job["job"]["file"].get("name"),
-                progress=(job["progress"].get("completion") or 0) / 100,
+                state=state,
+                filename=filename,
+                progress=completion / 100,
                 temperatures=tuple(
                     Temperature(label, heaters[key]["actual"], heaters[key].get("target") or 0)
                     for key, label in labels.items()
                     if key in heaters and heaters[key].get("actual") is not None
                 ),
+                remaining=progress.get("printTimeLeft"),
+                job_ref=f"{progress.get('printTime')}|{completion}",
             )
+
+    def start(self, name: str) -> None:
+        body = {"command": "select", "print": True}
+        self._send("POST", f"/api/files/local/{quote(name)}", json=body, timeout=60)
+
+    def pause(self) -> None:
+        self._job_command(command="pause", action="pause")
+
+    def resume(self) -> None:
+        self._job_command(command="pause", action="resume")
+
+    def cancel(self) -> None:
+        self._job_command(command="cancel")
+
+    def _job_command(self, **body: str) -> None:
+        self._send("POST", "/api/job", json=body, timeout=60)
+
+    def snapshot(self) -> bytes | None:
+        with self._reading("OctoPrint"):
+            settings = self._send("GET", "/api/settings").json()
+            address = (settings.get("webcam") or {}).get("snapshotUrl")
+            return self._image(address) if address else None
 
     def upload(self, path: Path, *, overwrite: bool = False) -> str:
         name = safe_name(path.name)

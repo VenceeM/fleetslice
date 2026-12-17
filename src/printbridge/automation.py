@@ -1,6 +1,6 @@
 """Printer setup, folder watching and batch slicing, shared by the command line and GUI.
 
-Nothing here ever starts a print.
+Nothing here ever starts a print; only print_queue.Dispatcher does, under its safety rules.
 """
 
 import hashlib

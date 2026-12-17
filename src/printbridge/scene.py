@@ -13,9 +13,9 @@ from xml.sax.saxutils import quoteattr
 
 import numpy as np
 
-from printbridge import mesh
+from printbridge import mesh, paint
+from printbridge.paint import TOOLHEADS
 
-TOOLHEADS = 4
 GAP = 6.0  # room for brims between arranged objects
 # Measured on the engine's G-code: brim and ribs reach this far around wipe_tower_x/y.
 _TOWER_BEFORE, _TOWER_AFTER = 6.0, 22.0
@@ -140,7 +140,9 @@ class PlateObject:
     mirrored: tuple[bool, bool, bool] = (False, False, False)
     toolhead: int = 1
     source: tuple[Path, int] | None = None  # model file and object number, for projects
+    paint: Mapping[int, str] = field(default_factory=dict)  # see the paint module
     _cache: tuple | None = field(default=None, repr=False)
+    _adjacency: tuple | None = field(default=None, repr=False)
 
     def _shape(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Oriented triangles around the origin resting on z=0, their size and outline."""
@@ -206,7 +208,7 @@ class PlateObject:
 
 def used_toolheads(objects: list[PlateObject], process: Mapping) -> list[int]:
     """Toolheads that will print, counting from 1."""
-    used = {item.toolhead for item in objects}
+    used = set().union(*(paint.used(item) for item in objects))
     if process.get("enable_support") == "1":
         for key in ("support_filament", "support_interface_filament"):
             if int(process.get(key, 0)):
@@ -230,7 +232,7 @@ class Plate:
             added.append(PlateObject(
                 part.name, part.triangles, float(low[0] + high[0]) / 2,
                 float(low[1] + high[1]) / 2, toolhead=saved or toolhead,
-                source=(path.resolve(), number),
+                source=(path.resolve(), number), paint=part.paint,
             ))
         boxes = [o.bounds() for o in added]
         shift_x = self.bed.centre[0] - (min(b.x0 for b in boxes) + max(b.x1 for b in boxes)) / 2
@@ -390,7 +392,7 @@ _RELATIONSHIPS = (
 
 
 def export_3mf(plate: Plate, path: Path) -> None:
-    """Write the placed objects with their toolheads.
+    """Write the placed objects with their toolheads and painting.
 
     The engine keeps these positions when run with --arrange 0. 3MF rather than STL: the engine
     misreads some binary STL files as text, and STL cannot carry a toolhead.
@@ -405,9 +407,13 @@ def export_3mf(plate: Plate, path: Path) -> None:
         vertices = "".join(
             f'<vertex x="{x:.9g}" y="{y:.9g}" z="{z:.9g}"/>' for x, y, z in corners[first].tolist()
         )
+        codes = item.paint
+        if sum(item.mirrored) % 2:  # placed() reversed each triangle to keep it facing out
+            codes = {face: paint.mirrored_code(code) for face, code in codes.items()}
         faces = "".join(
-            f'<triangle v1="{a}" v2="{b}" v3="{c}"/>'
-            for a, b, c in index.reshape(-1, 3).tolist()
+            f'<triangle v1="{a}" v2="{b}" v3="{c}"'
+            + (f' paint_color="{codes[face]}"/>' if face in codes else "/>")
+            for face, (a, b, c) in enumerate(index.reshape(-1, 3).tolist())
         )
         objects.append(
             f'<object id="{number}" type="model"><mesh><vertices>{vertices}</vertices>'

@@ -3,16 +3,20 @@
 import lzma
 import zipfile
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree
 
 import numpy as np
 
+from printbridge import paint
+
 SUFFIXES = (".stl", ".obj", ".3mf")
 _CORE = "{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}"
 _PRODUCTION_PATH = "{http://schemas.microsoft.com/3dmanufacturing/production/2015/06}path"
 _MAIN_MODEL = "3D/3dmodel.model"
+# Painted toolheads, as written by Orca/Bambu and by PrusaSlicer.
+_PAINT = ("paint_color", "{http://schemas.slic3r.org/3mf/2017/06}mmu_segmentation")
 _UNITS = {"micron": 0.001, "millimeter": 1, "centimeter": 10,
           "inch": 25.4, "foot": 304.8, "meter": 1000}
 
@@ -35,6 +39,7 @@ class Part:
     name: str
     triangles: np.ndarray
     toolhead: int | None = None  # as saved in an Orca/Bambu 3MF
+    paint: dict[int, str] = field(default_factory=dict)  # triangle number to paint code
 
 
 def load(path: Path) -> list[Part]:
@@ -115,6 +120,20 @@ def _matrix(text: str | None) -> np.ndarray:
     return matrix
 
 
+def _paint_codes(elements: list, flipped: bool) -> dict[int, str]:
+    """Painting of a mesh's triangles. A code that cannot be read is left unpainted."""
+    codes = {}
+    for face, element in enumerate(elements):
+        text = element.get(_PAINT[0]) or element.get(_PAINT[1])
+        if text:
+            try:
+                code = paint.normalise(text)
+                codes[face] = paint.mirrored_code(code) if flipped else code
+            except ValueError:
+                continue
+    return {face: code for face, code in codes.items() if code != "0"}
+
+
 def _orca_settings(archive: zipfile.ZipFile) -> dict[str, tuple[dict, set[str]]]:
     """Object id to (its metadata, ids of parts that are not printed geometry)."""
     try:
@@ -172,10 +191,9 @@ def _read_3mf(archive: zipfile.ZipFile, path: Path) -> list[Part]:
             points = np.array(
                 [[v.get(a) for a in "xyz"] for v in mesh_node.iter(f"{_CORE}vertex")], float
             ).reshape(-1, 3)
+            elements = list(mesh_node.iter(f"{_CORE}triangle"))
             faces = np.array(
-                [[t.get(a) for a in ("v1", "v2", "v3")]
-                 for t in mesh_node.iter(f"{_CORE}triangle")],
-                np.int64,
+                [[t.get(a) for a in ("v1", "v2", "v3")] for t in elements], np.int64
             ).reshape(-1, 3)
             if len(faces) and faces.min() < 0:
                 raise IndexError("negative vertex index")
@@ -184,7 +202,8 @@ def _read_3mf(archive: zipfile.ZipFile, path: Path) -> list[Part]:
                 raise MeshError(f"{path.name} has too many triangles to open")
             triangles = (points @ matrix[:3, :3] + matrix[3, :3])[faces]
             # A mirroring transform turns faces inside out unless the winding flips too.
-            yield triangles[:, ::-1] if np.linalg.det(matrix[:3, :3]) < 0 else triangles
+            flipped = np.linalg.det(matrix[:3, :3]) < 0
+            yield triangles[:, ::-1] if flipped else triangles, _paint_codes(elements, flipped)
         for component in node.iter(f"{_CORE}component"):
             if component.get("objectid") in skip:
                 continue
@@ -206,10 +225,14 @@ def _read_3mf(archive: zipfile.ZipFile, path: Path) -> list[Part]:
         found = list(meshes(_MAIN_MODEL, object_id, _matrix(item.get("transform")), skip, 0))
         if not found:
             continue
-        triangles = (np.concatenate(found) * scale).astype(np.float32)
+        codes, offset = {}, 0
+        for piece, painted in found:
+            codes |= {offset + face: code for face, code in painted.items()}
+            offset += len(piece)
+        triangles = (np.concatenate([piece for piece, _ in found]) * scale).astype(np.float32)
         name = metadata.get("name") or model(_MAIN_MODEL)[1][object_id].get("name") or path.stem
         extruder = int(metadata.get("extruder") or 0)
-        parts.append(Part(name, _checked(triangles, path), extruder or None))
+        parts.append(Part(name, _checked(triangles, path), extruder or None, codes))
     if not parts:
         raise MeshError(f"{path.name} contains no printable objects")
     return parts

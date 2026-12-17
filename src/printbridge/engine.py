@@ -1,9 +1,10 @@
 """Slice with an installed Snapmaker Orca or OrcaSlicer."""
 
 import json
+import math
 import os
 import shutil
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -17,6 +18,96 @@ KINDS = ("machine", "process", "filament")
 
 class EngineError(Exception):
     """The slicing engine is missing or its profiles cannot be read."""
+
+
+def _one_of(*values: str) -> Callable[[str], bool]:
+    return lambda value: value in values
+
+
+def _between(low: float, high: float, whole: bool = False) -> Callable[[str], bool]:
+    def valid(value: str) -> bool:
+        try:
+            number = int(value) if whole else float(value)
+        except ValueError:
+            return False
+        return math.isfinite(number) and low <= number <= high
+
+    return valid
+
+
+# Process settings for support, with the values accepted from the GUI, presets and projects.
+SUPPORT_SETTINGS: dict[str, Callable[[str], bool]] = {
+    "enable_support": _one_of("0", "1"),
+    "support_type": _one_of("normal(auto)", "tree(auto)"),
+    "support_threshold_angle": _between(1, 90, whole=True),  # the engine refuses 0
+    "support_filament": _between(0, scene.TOOLHEADS, whole=True),
+    "support_interface_filament": _between(0, scene.TOOLHEADS, whole=True),
+    "support_top_z_distance": _between(0, 2),
+    "support_bottom_z_distance": _between(0, 2),
+    "support_interface_spacing": _between(0, 10),
+    "support_interface_top_layers": _between(0, 20, whole=True),
+    "support_interface_bottom_layers": _between(-1, 20, whole=True),
+    "support_interface_pattern": _one_of(
+        "auto", "rectilinear", "concentric", "rectilinear_interlaced", "grid"
+    ),
+    "independent_support_layer_height": _one_of("0", "1"),
+}
+
+
+def valid_support_setting(key: str, value: object) -> bool:
+    """Whether key is a support setting and value is safe to hand to the engine."""
+    check = SUPPORT_SETTINGS.get(key)
+    return check is not None and isinstance(value, str) and check(value)
+
+
+@dataclass(frozen=True)
+class Support:
+    """Support choices. Toolhead 0 leaves the engine to use whichever is loaded."""
+
+    enabled: bool = True
+    type: str = "tree(auto)"  # or "normal(auto)"
+    threshold_angle: int = 30  # degrees from horizontal
+    body_toolhead: int = 0
+    interface_toolhead: int = 0
+    interface_gap: float | None = None  # mm; None picks it from the materials
+
+    def overrides(
+        self, filament_types: Sequence[str] = (), model_toolheads: Sequence[int] = (1,)
+    ) -> dict[str, str]:
+        """Process overrides for these choices.
+
+        filament_types holds the material in each toolhead ("PLA", "PETG"). An interface of
+        another material than the model does not bond, so it touches the model and is solid;
+        the same material needs an air gap to come off. Raises ValueError for bad choices.
+        """
+        if not self.enabled:
+            return {"enable_support": "0"}
+        body, interface = self.body_toolhead, self.interface_toolhead
+        separable = bool(filament_types) and 0 < interface <= len(filament_types) and all(
+            filament_types[interface - 1] != filament_types[head - 1]
+            for head in model_toolheads
+        )
+        if separable and not body:
+            body = model_toolheads[0]  # or the body might print in the interface material
+        gap = self.interface_gap
+        if gap is None:
+            gap = 0.0 if separable else 0.2
+        settings = {
+            "enable_support": "1",
+            "support_type": self.type,
+            "support_threshold_angle": str(self.threshold_angle),
+            "support_filament": str(body),
+            "support_interface_filament": str(interface),
+            "support_top_z_distance": f"{gap:g}",
+            "support_bottom_z_distance": f"{gap:g}",
+            "support_interface_spacing": "0" if separable else "0.5",
+            "support_interface_pattern": "rectilinear_interlaced" if separable else "auto",
+            "independent_support_layer_height": "0",
+        }
+        for key, value in settings.items():
+            if not valid_support_setting(key, value):
+                raise ValueError(f"invalid {key}: {value}")
+        return settings
 
 
 def find_executable(chosen: str | None = None) -> Path:
@@ -179,7 +270,7 @@ def _plate_arguments(job: Job, process: dict, work: Path) -> list[str]:
     # The engine silently leaves out objects that are wholly off the bed, so refuse here.
     if problems:
         raise EngineError("; ".join(problems))
-    if max(o.toolhead for o in plate.objects) > len(job.filaments):
+    if max(scene.used_toolheads(plate.objects, process)) > len(job.filaments):
         raise EngineError("a toolhead in use has no filament chosen")
     if "wipe_tower_x" not in job.overrides:
         try:

@@ -7,7 +7,14 @@ from urllib.parse import quote
 
 import httpx
 
-from printbridge.connectors.base import FileOnPrinter, PrinterError, Status, Temperature
+from printbridge.connectors.base import (
+    FileOnPrinter,
+    NotSent,
+    PrinterError,
+    Status,
+    Temperature,
+    Unconfirmed,
+)
 from printbridge.connectors.http import HttpConnector
 
 DEFAULT_USER = "maker"
@@ -55,7 +62,39 @@ class PrusaLink(HttpConnector):
                 filename=self._job_filename() if job else None,
                 progress=job.get("progress", 0) / 100,
                 temperatures=temperatures,
+                remaining=job.get("time_remaining"),
+                job_ref=str(job.get("id", "")),
             )
+
+    def start(self, name: str) -> None:
+        try:
+            with self._reading("PrusaLink"):
+                target = f"/api/v1/files/{self._storage()}/{quote(name, safe='')}"
+        except Unconfirmed as error:  # the print request itself was never sent
+            raise NotSent(str(error)) from error
+        self._send("POST", target, timeout=60)
+
+    def pause(self) -> None:
+        self._send("PUT", f"/api/v1/job/{self._job_id()}/pause")
+
+    def resume(self) -> None:
+        self._send("PUT", f"/api/v1/job/{self._job_id()}/resume")
+
+    def cancel(self) -> None:
+        self._send("DELETE", f"/api/v1/job/{self._job_id()}")
+
+    def _job_id(self) -> int:
+        with self._reading("PrusaLink"):
+            response = self._send("GET", "/api/v1/job")
+            if response.status_code == 204:
+                raise PrinterError("there is no job on the printer")
+            return int(response.json()["id"])
+
+    def snapshot(self) -> bytes | None:
+        # 204 means no picture yet and 404 that there is no camera.
+        response = self._send("GET", "/api/v1/cameras/snap", allow=(404,))
+        is_image = response.headers.get("Content-Type", "").startswith("image/")
+        return response.content if response.status_code == 200 and is_image else None
 
     def upload(self, path: Path, *, overwrite: bool = False) -> str:
         with self._reading("PrusaLink"):

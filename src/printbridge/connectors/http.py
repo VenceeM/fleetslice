@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 
-from printbridge.connectors.base import PrinterError
+from printbridge.connectors.base import NotSent, PrinterError, Status, Unconfirmed
 
 
 def header_secret(secret: str) -> str:
@@ -26,6 +26,7 @@ class HttpConnector:
         headers: dict[str, str] | None = None,
     ) -> None:
         self.url = url
+        self._transport = transport
         try:
             # trust_env=False: a system HTTP proxy must not intercept LAN traffic.
             # Redirects are not followed, so credentials only go to the saved address.
@@ -47,8 +48,12 @@ class HttpConnector:
         """Return a 2xx response, or one whose status is listed in allow."""
         try:
             response = self._client.request(method, path, **kwargs)
-        except (httpx.HTTPError, httpx.InvalidURL) as error:
-            raise PrinterError(f"cannot reach {self.url}: {error}") from error
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as error:
+            raise NotSent(f"cannot reach {self.url}: {error}") from error
+        except httpx.InvalidURL as error:
+            raise NotSent(f"cannot reach {self.url}: {error}") from error
+        except httpx.HTTPError as error:
+            raise Unconfirmed(f"cannot reach {self.url}: {error}") from error
         code = response.status_code
         if response.is_success or code in allow:
             return response
@@ -58,7 +63,38 @@ class HttpConnector:
             raise PrinterError(
                 f"{self.url} answered with a redirect (HTTP {code}); save the final address"
             )
-        raise PrinterError(f"{self.url} answered HTTP {code}")
+        failure = Unconfirmed if code >= 500 else PrinterError
+        raise failure(f"{self.url} answered HTTP {code}")
+
+    def print_marker(self, status: Status) -> str:
+        return f"{status.state}|{status.filename}|{status.job_ref}"
+
+    def filaments(self) -> None:
+        return None
+
+    def _image(self, address: str) -> bytes | None:
+        """Fetch a camera picture, only from the printer's own host.
+
+        The address comes from the printer, so it must not be able to send us elsewhere,
+        and the saved credentials only go to the saved origin.
+        """
+        base = httpx.URL(self.url)
+        try:
+            target = base.join(address)
+        except httpx.InvalidURL:
+            return None
+        if target.scheme not in ("http", "https") or target.host != base.host:
+            return None
+        if (target.scheme, target.port) == (base.scheme, base.port):
+            response = self._send("GET", str(target))
+        else:
+            try:
+                with httpx.Client(transport=self._transport, timeout=10, trust_env=False) as plain:
+                    response = plain.get(target)
+            except httpx.HTTPError as error:
+                raise PrinterError(f"cannot reach the camera: {error}") from error
+        is_image = response.headers.get("Content-Type", "").startswith("image/")
+        return response.content if response.is_success and is_image else None
 
     @contextmanager
     def _reading(self, server: str) -> Iterator[None]:
