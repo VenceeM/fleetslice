@@ -75,6 +75,30 @@ def test_slice_arguments_write_whole_profiles(profiles, tmp_path):
     assert second["filament_colour"] == ["#00FF00"]
 
 
+@pytest.mark.parametrize(
+    ("second", "expected"), [("PETG", ("2", "2")), ("PLA", (None, None))]
+)
+def test_support_is_not_left_to_a_mix_of_materials(profiles, tmp_path, second, expected):
+    for name, material in (("A", "PLA"), ("B", second)):
+        (tmp_path / "filament" / f"{name}.json").write_text(
+            json.dumps({"name": name, "filament_type": [material]})
+        )
+    profiles = engine.Profiles(tmp_path)
+    job = engine.Job(
+        model=tmp_path / "m.stl", machine="U1", process="fine", filaments=("A", "B"),
+        colours=("#FF0000", "#00FF00"), toolhead=2,
+        overrides={"enable_support": "1", "support_interface_filament": "1"}
+        if second != "PLA" else {"enable_support": "1"},
+    )
+    engine.slice_arguments(profiles, job, tmp_path)
+    process = json.loads((tmp_path / "process.json").read_text())
+    body = process.get("support_filament")
+    if second == "PLA":
+        assert body is None
+    else:
+        assert (body, process["support_interface_filament"]) == ("2", "1")
+
+
 def test_chosen_plate_wins(profiles, tmp_path):
     job = engine.Job(
         model=tmp_path / "m.stl", machine="U1", process="fine",

@@ -95,12 +95,14 @@ def _decode(code: str) -> Node:
                     more = nibble()
                     state += more
             return state if state <= TOOLHEADS else 0
-        if depth >= _MAX_READ_DEPTH:
+        # A two-sided split is rewritten as two levels; the result must be readable too.
+        if depth + (sides == 2) >= _MAX_READ_DEPTH:
             raise ValueError("paint code nests too deeply")
         special = value >> 2
         if special > 2:
             raise ValueError("bad paint code")
-        children = [node(depth + 1) for _ in range(sides + 1)][::-1]
+        below = depth + (2 if sides == 2 else 1)
+        children = [node(below) for _ in range(sides + 1)][::-1]
         if sides == 2:
             first, second, third = children
             inner = (1, 0, (_permuted(first, (2, 0, 1)), second))

@@ -63,7 +63,8 @@ def show_fleet() -> None:
         nozzles = "/".join(f"{n:g}" for n in printer.nozzles) or "?"
         line = f"{name}\t{seen.state}\t{printer.model or '?'}\t{nozzles} mm"
         line += f"\tauto-start {'on' if printer.auto_start else 'off'}"
-        line += "\tbed marked clear" if name in state.beds else ""
+        mark = state.beds.get(name)
+        line += "\tbed marked clear" if mark and mark.fresh() else ""
         if seen.status and seen.status.remaining is not None:
             line += f"\t{duration(seen.status.remaining)} left"
         print(line)
@@ -102,6 +103,8 @@ def set_printer(args: argparse.Namespace) -> None:
         changes["filaments"] = tuple(entered.get(i, item) for i, item in enumerate(old))
     if args.auto_start:
         changes["auto_start"] = args.auto_start == "on"
+    if args.auto_start == "on":  # an earlier mark was not made with this in mind
+        print_queue.PrintQueue().unmark_bed(args.name)
     config.update(args.name, **changes)
     print(f"Saved {args.name}.")
     if args.auto_start == "on":

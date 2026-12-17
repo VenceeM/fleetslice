@@ -52,7 +52,7 @@ class AddDialog(QDialog):
         form.addRow("Priority (higher first)", self.priority)
         form.addRow("", self.colour)
         column.addWidget(heading("What it needs"))
-        column.addWidget(hint("Leave empty to use what the file says."))
+        column.addWidget(hint("Only for what the file does not say; it cannot be overridden."))
         needs = QFormLayout()
         column.addLayout(needs)
         self.model = QLineEdit(placeholderText="from the file")

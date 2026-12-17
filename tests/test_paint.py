@@ -201,3 +201,18 @@ def test_engine_prints_painting_and_support_on_the_chosen_toolheads(tmp_path):
     assert {tool for kind, tool in used if kind == "Support"} == {1}
     assert {tool for kind, tool in used if kind == "Support interface"} == {2}
     assert ("Outer wall", 3) in used
+
+
+def test_deep_two_sided_splits_are_refused_rather_than_stored_unreadable():
+    def nested(levels):
+        code = "4"
+        for _ in range(levels):
+            code = code + "0" + "0" + "2"  # a two-sided split, its first child nested
+        return code
+
+    for levels in range(1, 25):
+        try:
+            stored = paint.normalise(nested(levels))
+        except ValueError:
+            continue
+        assert paint.normalise(stored) == stored

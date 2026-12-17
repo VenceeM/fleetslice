@@ -38,7 +38,7 @@ def _run_line(
                 mark = state.beds.get(run.printer)
                 if not snapshot.printer.auto_start:
                     needs.append("auto-start is off")
-                if not mark or mark.url != snapshot.printer.url:
+                if not mark or mark.url != snapshot.printer.url or not mark.fresh():
                     needs.append("the bed is not marked clear")
                 if snapshot.state not in IDLE_STATES:
                     needs.append(f"the printer is {snapshot.state}")

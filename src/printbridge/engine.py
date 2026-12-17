@@ -10,7 +10,7 @@ from pathlib import Path
 
 from platformdirs import user_data_path
 
-from printbridge import checks, scene
+from printbridge import checks, paint, scene
 
 VENDOR = "Snapmaker"
 KINDS = ("machine", "process", "filament")
@@ -215,6 +215,7 @@ def slice_arguments(profiles: Profiles, job: Job, work: Path) -> list[str]:
     plate = job.plate or machine.get("default_bed_type")
     if plate:
         process["curr_bed_type"] = plate
+    _pin_support(profiles, job, process)
     if isinstance(job.model, scene.Plate):
         model_arguments = _plate_arguments(job, process, work)
     else:
@@ -245,6 +246,38 @@ def slice_arguments(profiles: Profiles, job: Job, work: Path) -> list[str]:
     ]
 
 
+def _model_heads(job: Job) -> list[int]:
+    if not isinstance(job.model, scene.Plate):
+        return [job.toolhead]
+    return sorted(set().union(*(paint.used(item) for item in job.model.objects)))
+
+
+def _pin_support(profiles: Profiles, job: Job, process: dict) -> None:
+    """Support left to "whichever is loaded" must not switch between materials.
+
+    The engine would print it partly in each of them, which does not hold together.
+    """
+    if str(process.get("enable_support")) != "1":
+        return
+    try:
+        body = int(process.get("support_filament", 0))
+        interface = int(process.get("support_interface_filament", 0))
+    except ValueError:
+        raise EngineError("the support toolheads must be numbers") from None
+    if body and interface:
+        return
+    model = _model_heads(job)
+    materials = set()
+    for head in {*model, body, interface} - {0}:
+        if 1 <= head <= len(job.filaments):
+            name = job.filaments[head - 1]
+            materials.add(str(profiles.resolve("filament", name).get("filament_type", name)))
+    if len(materials) > 1 and model:
+        body = body or model[0]
+        process["support_filament"] = str(body)
+        process["support_interface_filament"] = str(interface or body)
+
+
 def _check_bed(profiles: Profiles, job: Job, process: dict, plate: str) -> None:
     """The engine would slice a material its plate cannot take with the bed off (M190 S0)."""
     key = checks.PLATE_TEMPERATURES.get(plate)
@@ -253,7 +286,10 @@ def _check_bed(profiles: Profiles, job: Job, process: dict, plate: str) -> None:
     if isinstance(job.model, scene.Plate):
         heads = scene.used_toolheads(job.model.objects, process)
     else:
+        support = ("support_filament", "support_interface_filament")
         heads = [job.toolhead]
+        if str(process.get("enable_support")) == "1":
+            heads += [int(process[key]) for key in support if int(process.get(key, 0))]
     for head in heads:
         if not 1 <= head <= len(job.filaments):
             continue  # reported by the plate checks

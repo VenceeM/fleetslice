@@ -499,3 +499,76 @@ def test_cli_queue(rig, tmp_path, capsys):
     assert cli.main(["queue", "remove", job_id]) == 1
     assert cli.main(["queue", "history"]) == 0
     assert PrintQueue().read().jobs == {}
+
+
+def test_a_file_cannot_be_overridden_only_completed(rig, tmp_path):
+    source = tmp_path / "a.gcode"
+    source.write_text(gcode())
+    for options in ({"model": "Voron"}, {"nozzle": 0.6}, {"materials": {0: "PETG"}}):
+        with pytest.raises(QueueError, match="cannot be overridden"):
+            rig.queue.add(source, **options)
+    with pytest.raises(QueueError, match="nozzle size"):
+        rig.queue.add(source, nozzle=float("nan"))
+    assert rig.queue.add(source, model="snapmaker u1", nozzle=0.4).model
+
+
+def test_every_toolhead_the_file_selects_needs_a_material(rig, tmp_path):
+    source = tmp_path / "a.gcode"
+    source.write_text("T0\nG1 X1 E1\n  t1 ; change\nG1 X2 E1\n")
+    with pytest.raises(QueueError, match="toolhead 2"):
+        rig.queue.add(source, model="X", nozzle=0.4, materials={0: "PLA"})
+    job = rig.queue.add(source, model="X", nozzle=0.4, materials={0: "PLA", 1: "PETG"})
+    assert [t.material for t in job.tools] == ["PLA", "PETG"]
+
+
+def test_a_nozzle_of_nan_is_not_a_match(tmp_path):
+    path = tmp_path / "a.gcode"
+    path.write_text(gcode().replace("0.4,0.4", "nan"))
+    assert print_queue.read_requirements(path).nozzles == ()
+
+
+def test_an_old_bed_mark_starts_nothing(rig):
+    printer = rig.add_printer()
+    rig.job()
+    rig.clear()
+    with rig.queue.edit() as state:
+        mark = state.beds["u1"]
+    rig.now = mark.at + print_queue.BED_MARK_LASTS + 1
+    state = rig.run(3)
+    assert printer.starts == [] and state.beds == {}
+
+
+def test_one_mark_is_used_for_every_name_of_an_address(rig):
+    printer = rig.add_printer()
+    saved = config.load()["u1"]
+    config.save(config.load() | {"twin": config.Printer(
+        "moonraker", saved.url + ":80", auto_start=True, model=saved.model,
+        nozzles=saved.nozzles, filaments=saved.filaments,
+    )})
+    rig.fakes[saved.url + ":80"] = printer
+    rig.job(copies=2)
+    rig.clear("u1")
+    rig.clear("twin")
+    state = rig.run(3)
+    assert len(printer.starts) == 1 and state.beds == {}
+
+
+def test_a_printer_with_another_unsettled_run_is_not_started(rig):
+    printer = rig.add_printer()
+    rig.job()
+    rig.run(2)  # staged, not marked
+    with rig.queue.edit() as state:
+        staged = state.runs[0]
+        state.runs.append(print_queue.Run(
+            "other", "gone", "x.gcode", "u1", staged.url, "x.gcode", "attention"
+        ))
+    rig.clear()
+    rig.run(2)
+    assert printer.starts == []
+
+
+def test_cli_auto_start_forgets_an_earlier_mark(rig):
+    rig.add_printer(auto=False)
+    rig.clear()
+    assert cli.main(["set", "u1", "--auto-start", "on"]) == 0
+    assert print_queue.PrintQueue().read().beds == {}

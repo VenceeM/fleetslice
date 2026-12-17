@@ -130,3 +130,16 @@ def test_the_device_tab_contacts_nothing_by_itself(application, tmp_path, monkey
     assert not page.monitor.monitoring and not page.monitor.dispatching
     assert not page.cards["u1"].auto.isChecked()
     page.shutdown()
+
+
+def test_saving_a_printer_does_not_undo_auto_start_turned_off_meanwhile(
+    application, tmp_path, monkeypatch
+):
+    from printbridge.gui.printer_dialog import PrinterDialog
+
+    monkeypatch.setenv("PRINTBRIDGE_CONFIG", str(tmp_path / "printers.json"))
+    config.save({"u1": config.Printer("moonraker", "http://127.0.0.1:1", auto_start=True)})
+    dialog = PrinterDialog(None, "u1")
+    config.update("u1", auto_start=False)  # from the command line, while the dialog is open
+    dialog.save()
+    assert config.load()["u1"].auto_start is False

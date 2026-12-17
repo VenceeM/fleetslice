@@ -6,11 +6,14 @@ Safety rules, which every change here must keep:
   marked its bed clear since its last print. Each start attempt uses up the mark.
 * The printer is asked again immediately before starting; only an idle one is started.
 * A start whose outcome is unknown is never repeated; the job waits for the user.
+* A bed mark lapses after BED_MARK_LASTS: some printers cannot show that they printed since.
+* What a G-code file declares cannot be overridden, only what it leaves out be filled in.
 * Only one dispatcher can run on a queue at a time, across processes.
 """
 
 import contextlib
 import json
+import math
 import os
 import re
 import shutil
@@ -22,6 +25,8 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+import httpx
+
 from printbridge import automation, config, fleet
 from printbridge.connectors import IDLE_STATES, Filament, NotSent, PrinterError, PrintStarted
 
@@ -29,6 +34,16 @@ ACTIVE_STATES = ("uploading", "staged", "starting", "printing", "attention")
 HISTORY_LIMIT = 500
 START_GRACE = 90.0  # seconds a started printer may take to show the print
 UPLOAD_RETRY = 60.0
+BED_MARK_LASTS = 12 * 3600.0  # seconds
+
+
+def _address(url: str) -> str:
+    """The same text for two spellings of one address."""
+    try:
+        url = str(httpx.URL(url))  # drops a default port
+    except httpx.InvalidURL:
+        pass
+    return url.rstrip("/").casefold()
 
 
 class QueueError(Exception):
@@ -105,9 +120,10 @@ def read_requirements(path: Path) -> Requirements:
 
     def numbers(key: str) -> tuple[float, ...]:
         try:
-            return tuple(float(v) for v in values.get(key, "").split(",") if v.strip())
+            found = tuple(float(v) for v in values.get(key, "").split(",") if v.strip())
         except ValueError:
             return ()
+        return found if all(math.isfinite(v) and v >= 0 for v in found) else ()
 
     materials = [m.strip('" ') for m in values.get("filament_type", "").split(";")]
     colours = [c.strip('" ') for c in values.get("filament_colour", "").split(";")]
@@ -121,7 +137,54 @@ def read_requirements(path: Path) -> Requirements:
         colour = colours[index] if index < len(colours) and colours[index] else None
         tools.append(Tool(index, materials[index], colour))
     model = values.get("printer_model", "").strip('"') or None
-    return Requirements(model, numbers("nozzle_diameter"), tuple(tools))
+    nozzles = numbers("nozzle_diameter")
+    return Requirements(model, nozzles if all(nozzles) else (), tuple(tools))
+
+
+def selected_tools(path: Path) -> set[int]:
+    """Toolheads the G-code switches to, whatever its summary says."""
+    found = set()
+    with path.open("rb") as file:
+        for line in file:
+            match = re.match(rb"\s*[Tt](\d{1,2})(?![\w.=])", line)
+            if match:
+                found.add(int(match[1]))
+    return found
+
+
+def _completed(
+    name: str,
+    path: Path,
+    model: str | None,
+    nozzle: float | None,
+    materials: Mapping[int, str],
+) -> Requirements:
+    """What the file needs, with its gaps filled in by the user."""
+    needs = read_requirements(path)
+    if nozzle is not None and not 0 < nozzle < 10:
+        raise QueueError("the nozzle size is in mm, such as 0.4")
+
+    def refuse(what: str, says: object) -> None:
+        raise QueueError(f"{name} was sliced for {what} {says}; that cannot be overridden")
+
+    if model and needs.model and model.casefold() != needs.model.casefold():
+        refuse("printer model", needs.model)
+    if nozzle and any(abs(n - nozzle) > 1e-3 for n in needs.nozzles):
+        refuse("nozzle", "/".join(f"{n:g}" for n in needs.nozzles))
+    known = {t.index: t for t in needs.tools}
+    for index, material in materials.items():
+        if index in known and known[index].material.casefold() != material.casefold():
+            refuse(f"toolhead {index + 1} material", known[index].material)
+        known.setdefault(index, Tool(index, material))
+    unknown = sorted(selected_tools(path) - set(known))
+    if known and unknown:
+        heads = ", ".join(str(index + 1) for index in unknown)
+        raise QueueError(f"{name} does not say which material toolhead {heads} needs; give it")
+    return Requirements(
+        model or needs.model,
+        needs.nozzles or ((nozzle,) if nozzle else ()),
+        tuple(known[i] for i in sorted(known)),
+    )
 
 
 # Stored state
@@ -161,6 +224,10 @@ class Run:
 class BedMark:
     url: str
     marker: str  # the printer's last print when the user marked the bed
+    at: float = 0.0  # time.time() of the mark
+
+    def fresh(self, now: float | None = None) -> bool:
+        return (time.time() if now is None else now) - self.at < BED_MARK_LASTS
 
 
 @dataclass
@@ -281,8 +348,8 @@ class PrintQueue:
     ) -> Job:
         """Queue a private copy of a G-code file.
 
-        model, nozzle and materials (toolhead index from 0) override what the file says.
-        Raise QueueError if any of them is neither given nor readable.
+        model, nozzle and materials (toolhead index from 0) say what the file leaves out.
+        Raise QueueError if any of them is neither given nor readable, or contradicts it.
         """
         if copies < 1:
             raise QueueError("copies must be at least 1")
@@ -293,17 +360,8 @@ class PrintQueue:
         stored = self.file_of(job_id)
         try:
             shutil.copyfile(source, stored)
-            needs = read_requirements(stored)
-            if materials:
-                known = {t.index: t for t in needs.tools}
-                for index, material in materials.items():
-                    colour = known[index].colour if index in known else None
-                    known[index] = Tool(index, material, colour)
-                needs = Requirements(
-                    needs.model, needs.nozzles, tuple(known[i] for i in sorted(known))
-                )
-            model = model or needs.model
-            nozzles = (nozzle,) if nozzle else needs.nozzles
+            needs = _completed(source.name, stored, model, nozzle, materials or {})
+            model, nozzles = needs.model, needs.nozzles
             found = {"model": model, "nozzle": nozzles, "material": needs.tools}
             missing = [label for label, value in found.items() if not value]
             if missing:
@@ -381,7 +439,7 @@ class PrintQueue:
         status = connector.status()
         if status.state not in IDLE_STATES:
             raise QueueError(f"{name} is {status.state}, not idle")
-        mark = BedMark(printer.url, connector.print_marker(status))
+        mark = BedMark(printer.url, connector.print_marker(status), time.time())
         with self.edit() as state:
             state.beds[name] = mark
 
@@ -571,6 +629,10 @@ class Dispatcher:
             # A printer seen busy no longer has the bed the user looked at.
             if snapshot.status and snapshot.status.state not in IDLE_STATES:
                 state.beds.pop(name, None)
+        for name, mark in list(state.beds.items()):
+            if not mark.fresh(self.clock()):
+                del state.beds[name]
+                self.on_event(f"{name}: the bed mark is too old; look and mark it again")
 
         def ready(name: str) -> bool:
             mark = state.beds.get(name)
@@ -581,14 +643,12 @@ class Dispatcher:
         # Printers that can start at once are offered work first.
         for name in sorted(snapshots, key=lambda n: (not ready(n), n)):
             snapshot = snapshots[name]
-            url = snapshot.printer.url.rstrip("/").casefold()
+            url = _address(snapshot.printer.url)
             if not snapshot.status or snapshot.state not in IDLE_STATES or url in taken:
                 continue
             if name in self._workers:
                 continue
-            run = next(
-                (r for r in state.runs if r.url.rstrip("/").casefold() == url), None
-            )
+            run = next((r for r in state.runs if _address(r.url) == url), None)
             if run:
                 taken.add(url)
                 job = state.jobs.get(run.job_id)
@@ -683,12 +743,22 @@ class Dispatcher:
                 return
             if run.url != printer.url or incompatibility(job, snapshot) or not mark:
                 return
-            if mark != BedMark(printer.url, marker):
+            here = _address(printer.url)
+            if any(r is not run and r.state != "staged" and _address(r.url) == here
+                   for r in state.runs):
+                return  # something else is unsettled on this printer, under another name
+            if not mark.fresh(self.clock()):
+                del state.beds[name]
+                return
+            if (mark.url, mark.marker) != (printer.url, marker):
                 del state.beds[name]
                 self.on_event(f"{name}: it has printed since the bed was marked; mark it again")
                 return
-            # Use up the mark and record the attempt before anything is sent.
-            del state.beds[name]
+            # Use up the mark and record the attempt before anything is sent. A mark made
+            # under another name for this printer is about the same bed.
+            for other, held in list(state.beds.items()):
+                if other == name or _address(held.url) == here:
+                    del state.beds[other]
             self._set(run, "starting", "")
             remote = run.remote
         try:

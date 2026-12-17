@@ -24,7 +24,9 @@ Install [uv](https://docs.astral.sh/uv/) first. If Orca is not found, use "Locat
   height range, erase. Each stroke is one undo step, and projects keep the painting.
 - Support: type, threshold angle, and the toolheads for the support body and its interface. An
   interface in a material the model does not use (say PETG under PLA) touches the model and is
-  solid; otherwise a 0.2 mm gap is left so that it comes off.
+  solid; otherwise a 0.2 mm gap is left so that it comes off. "Whichever is loaded" is replaced by
+  the first model toolhead when the print uses more than one material, so support is not printed
+  in a mix of them.
 - Printer, plate, filament per toolhead, process preset, and the most used process settings.
   Changed settings are coloured.
 - Warnings under the view: objects off the bed or overlapping, open meshes, overhangs without
@@ -62,7 +64,11 @@ A queued print is **started** only if all of this holds:
 3. The dispatcher is running, and the printer is idle when asked again just before starting.
 
 A start whose outcome is unknown is never repeated. Changing a printer's address turns auto-start
-off. Everyone who can use this computer account can use these controls.
+off. A "Bed is clear" lapses after 12 hours. Everyone who can use this computer account can use
+these controls.
+
+Toolhead materials, nozzle and printer model come from the G-code. You can fill in what a file
+leaves out, not override what it says.
 
 **Also**
 
@@ -85,6 +91,14 @@ Defaults are the U1 with 0.4 mm nozzles: 0.20mm Standard, Generic PLA, Textured 
   tried only against stand-ins on this computer that follow the documented APIs. Starting, pausing,
   cancelling, the camera and the filament report have never met real hardware.
 - The bed is never checked by the software. It relies on your "Bed is clear".
+- A print made by other means after "Bed is clear" is noticed from what the printer says about
+  its last print. PrusaLink, OctoPrint and Klipper without print history can end up saying the
+  same as before (after a restart, or once the finished print is dismissed). Press "Bed is clear"
+  only just before you expect to print, or keep auto-start off.
+- Save each printer once. The same printer under two addresses (IP and host name, or two ports)
+  is not recognised as one; it then relies on the printer refusing a start while it is printing.
+- The queue checks material, nozzle and model names. It does not check temperatures or whether
+  G-code given those names really suits the printer.
 - The queue only follows prints while the dispatcher (window or command line) runs, and only one
   dispatcher can run at a time. Closing the window stops it.
 - Painted G-code was checked by reading it, not printed. On meshes of a few hundred thousand

@@ -213,6 +213,9 @@ class PrinterDialog(QDialog):
 
     def _store(self, name: str, printer: config.Printer, *, changed: bool) -> None:
         try:
+            current = config.load().get(name)
+            if not changed and current:  # auto-start may have been turned off meanwhile
+                printer = replace(printer, auto_start=current.auto_start)
             config.save(config.load() | {name: printer})
         except (OSError, ValueError, TypeError) as error:
             self.message.setText(f"Could not save: {type(error).__name__}")

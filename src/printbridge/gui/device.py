@@ -217,7 +217,8 @@ class DevicePage(QWidget):
                 if snapshot and snapshot.printer.url != printer.url:
                     del self.snapshots[name]  # it was seen at another address
                     snapshot = None
-                marked = name in beds and beds[name].url == printer.url
+                marked = (name in beds and beds[name].url == printer.url
+                          and beds[name].fresh())
                 card.show_state(printer, snapshot, marked)
         attention = sum(run.state == "attention" for run in self.queue.state.runs)
         needs = f" ({attention} need{'s' if attention == 1 else ''} you)" if attention else ""
