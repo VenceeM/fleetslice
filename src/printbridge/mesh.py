@@ -1,8 +1,18 @@
-"""Read STL models for the preview."""
+"""Read STL, OBJ and 3MF models as triangles shaped (faces, 3 corners, xyz), in mm."""
 
+import zipfile
+from dataclasses import dataclass
 from pathlib import Path
+from xml.etree import ElementTree
 
 import numpy as np
+
+SUFFIXES = (".stl", ".obj", ".3mf")
+_CORE = "{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}"
+_PRODUCTION_PATH = "{http://schemas.microsoft.com/3dmanufacturing/production/2015/06}path"
+_MAIN_MODEL = "3D/3dmodel.model"
+_UNITS = {"micron": 0.001, "millimeter": 1, "centimeter": 10,
+          "inch": 25.4, "foot": 304.8, "meter": 1000}
 
 _BINARY_FACE = np.dtype([("normal", "<f4", 3), ("corners", "<f4", (3, 3)), ("extra", "<u2")])
 
@@ -11,8 +21,27 @@ class MeshError(Exception):
     """A model file could not be read."""
 
 
+@dataclass(frozen=True)
+class Part:
+    """One object found in a model file."""
+
+    name: str
+    triangles: np.ndarray
+    toolhead: int | None = None  # as saved in an Orca/Bambu 3MF
+
+
+def load(path: Path) -> list[Part]:
+    """Every object in an STL, OBJ or 3MF file, in the file's own coordinates."""
+    suffix = path.suffix.lower()
+    if suffix == ".3mf":
+        return _load_3mf(path)
+    if suffix not in SUFFIXES:
+        raise MeshError(f"{path.name}: only STL, OBJ and 3MF files can be opened")
+    triangles = load_obj(path) if suffix == ".obj" else load_stl(path)
+    return [Part(path.stem, triangles)]
+
+
 def load_stl(path: Path) -> np.ndarray:
-    """Return the triangles as an array shaped (faces, 3 corners, xyz), in mm."""
     data = path.read_bytes()
     count = int.from_bytes(data[80:84], "little") if len(data) >= 84 else -1
     # Size, not the "solid" prefix, identifies binary: some binary files start with it too.
@@ -28,9 +57,140 @@ def load_stl(path: Path) -> np.ndarray:
             triangles = np.array(points, dtype=np.float32).reshape(-1, 3, 3)
         except ValueError as error:
             raise MeshError(f"{path.name} is not a valid STL file") from error
+    return _checked(triangles, path)
+
+
+def load_obj(path: Path) -> np.ndarray:
+    """All faces of an OBJ file as one object; polygons are split as fans."""
+    vertices: list[list[str]] = []
+    faces: list[tuple[int, int, int]] = []
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            words = line.split()
+            if not words:
+                continue
+            if words[0] == "v":
+                vertices.append(words[1:4])
+            elif words[0] == "f":
+                corners = []
+                for word in words[1:]:
+                    index = int(word.split("/")[0])
+                    # Positive indices count from 1, negative ones back from the latest vertex.
+                    index = index - 1 if index > 0 else len(vertices) + index
+                    if index < 0:
+                        raise IndexError(index)
+                    corners.append(index)
+                faces.extend(
+                    (corners[0], b, c) for b, c in zip(corners[1:], corners[2:], strict=False)
+                )
+        points = np.array(vertices, np.float32).reshape(-1, 3)
+        triangles = points[np.array(faces, np.int64).reshape(-1, 3)]
+    except (ValueError, IndexError) as error:
+        raise MeshError(f"{path.name} is not a valid OBJ file") from error
+    return _checked(triangles, path)
+
+
+def _checked(triangles: np.ndarray, path: Path) -> np.ndarray:
     if not len(triangles):
         raise MeshError(f"{path.name} contains no triangles")
+    if not np.isfinite(triangles).all():
+        raise MeshError(f"{path.name} contains invalid coordinates")
     return triangles
+
+
+def _matrix(text: str | None) -> np.ndarray:
+    """A 3MF transform as a 4x4 matrix acting on row vectors."""
+    matrix = np.eye(4)
+    if text:
+        matrix[:, :3] = np.array(text.split(), float).reshape(4, 3)
+    return matrix
+
+
+def _orca_settings(archive: zipfile.ZipFile) -> dict[str, tuple[dict, set[str]]]:
+    """Object id to (its metadata, ids of parts that are not printed geometry)."""
+    try:
+        root = ElementTree.fromstring(archive.read("Metadata/model_settings.config"))
+    except KeyError:
+        return {}
+
+    def metadata(node) -> dict:
+        return {m.get("key"): m.get("value") for m in node.findall("metadata")}
+
+    return {
+        node.get("id"): (
+            metadata(node),
+            {p.get("id") for p in node.findall("part")
+             if p.get("subtype", "normal_part") != "normal_part"},
+        )
+        for node in root.findall("object")
+    }
+
+
+def _load_3mf(path: Path) -> list[Part]:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return _read_3mf(archive, path)
+    except (zipfile.BadZipFile, ElementTree.ParseError, KeyError, ValueError, IndexError) as error:
+        raise MeshError(f"{path.name} is not a valid 3MF file") from error
+
+
+def _read_3mf(archive: zipfile.ZipFile, path: Path) -> list[Part]:
+    models: dict[str, tuple[ElementTree.Element, dict]] = {}
+
+    def model(name: str) -> tuple[ElementTree.Element, dict]:
+        if name not in models:
+            root = ElementTree.fromstring(archive.read(name))
+            objects = {o.get("id"): o for o in root.iter(f"{_CORE}object")}
+            models[name] = root, objects
+        return models[name]
+
+    def meshes(name: str, object_id: str, matrix: np.ndarray, skip: set[str], depth: int):
+        if depth > 16:
+            raise ValueError("components nest too deeply")
+        node = model(name)[1][object_id]
+        mesh_node = node.find(f"{_CORE}mesh")
+        if mesh_node is not None:
+            points = np.array(
+                [[v.get(a) for a in "xyz"] for v in mesh_node.iter(f"{_CORE}vertex")], float
+            ).reshape(-1, 3)
+            faces = np.array(
+                [[t.get(a) for a in ("v1", "v2", "v3")]
+                 for t in mesh_node.iter(f"{_CORE}triangle")],
+                np.int64,
+            ).reshape(-1, 3)
+            if len(faces) and faces.min() < 0:
+                raise IndexError("negative vertex index")
+            triangles = (points @ matrix[:3, :3] + matrix[3, :3])[faces]
+            # A mirroring transform turns faces inside out unless the winding flips too.
+            yield triangles[:, ::-1] if np.linalg.det(matrix[:3, :3]) < 0 else triangles
+        for component in node.iter(f"{_CORE}component"):
+            if component.get("objectid") in skip:
+                continue
+            target = component.get(_PRODUCTION_PATH, name).lstrip("/")
+            yield from meshes(
+                target, component.get("objectid"),
+                _matrix(component.get("transform")) @ matrix, set(), depth + 1,
+            )
+
+    root = model(_MAIN_MODEL)[0]
+    scale = _UNITS[root.get("unit", "millimeter")]
+    settings = _orca_settings(archive)
+    parts = []
+    for item in root.findall(f"{_CORE}build/{_CORE}item"):
+        if item.get("printable") == "0":
+            continue
+        object_id = item.get("objectid")
+        metadata, skip = settings.get(object_id, ({}, set()))
+        found = list(meshes(_MAIN_MODEL, object_id, _matrix(item.get("transform")), skip, 0))
+        if not found:
+            continue
+        triangles = (np.concatenate(found) * scale).astype(np.float32)
+        name = metadata.get("name") or model(_MAIN_MODEL)[1][object_id].get("name") or path.stem
+        extruder = int(metadata.get("extruder") or 0)
+        parts.append(Part(name, _checked(triangles, path), extruder or None))
+    if not parts:
+        raise MeshError(f"{path.name} contains no printable objects")
+    return parts
 
 
 def centred_on_bed(triangles: np.ndarray, bed: tuple[float, float]) -> np.ndarray:

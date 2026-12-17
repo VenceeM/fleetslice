@@ -9,6 +9,8 @@ from pathlib import Path
 
 from platformdirs import user_data_path
 
+from printbridge import scene
+
 VENDOR = "Snapmaker"
 KINDS = ("machine", "process", "filament")
 
@@ -93,12 +95,12 @@ def preferred(names: list[str], prefix: str) -> str | None:
 class Job:
     """What to slice and how."""
 
-    model: Path
+    model: Path | scene.Plate  # a file the engine arranges, or a plate sliced as laid out
     machine: str
     process: str
     filaments: tuple[str, ...]  # one per toolhead
     colours: tuple[str, ...]  # "#RRGGBB", matching filaments
-    toolhead: int = 1  # which one prints the model, counting from 1
+    toolhead: int = 1  # prints a model file, counting from 1; plate objects carry their own
     plate: str | None = None
     overrides: Mapping[str, str] = field(default_factory=dict)  # process settings
 
@@ -111,7 +113,10 @@ def bed_of(machine: dict) -> tuple[float, float, float]:
 
 
 def slice_arguments(profiles: Profiles, job: Job, work: Path) -> list[str]:
-    """Write the chosen profiles into work and return the engine's arguments."""
+    """Write the chosen profiles into work and return the engine's arguments.
+
+    Raises EngineError if a scene.Plate cannot be printed as laid out.
+    """
     machine = profiles.resolve("machine", job.machine)
     process = profiles.resolve("process", job.process) | dict(job.overrides)
     # The command line assumes a Cool Plate, which runs the bed far colder than the
@@ -119,6 +124,12 @@ def slice_arguments(profiles: Profiles, job: Job, work: Path) -> list[str]:
     plate = job.plate or machine.get("default_bed_type")
     if plate:
         process["curr_bed_type"] = plate
+    if isinstance(job.model, scene.Plate):
+        model_arguments = _plate_arguments(job, process, work)
+    else:
+        model_arguments = [
+            "--load-filament-ids", str(job.toolhead), "--arrange", "1", str(job.model)
+        ]
 
     def write(name: str, settings: dict) -> str:
         file = work / f"{name}.json"
@@ -134,9 +145,37 @@ def slice_arguments(profiles: Profiles, job: Job, work: Path) -> list[str]:
     return [
         "--load-settings", f"{write('machine', machine)};{write('process', process)}",
         "--load-filaments", ";".join(filaments),
-        "--load-filament-ids", str(job.toolhead),
-        "--arrange", "1",
         "--slice", "0",
         "--outputdir", str(work),
-        str(job.model),
+        *model_arguments,
     ]
+
+
+def _plate_arguments(job: Job, process: dict, work: Path) -> list[str]:
+    """Export the plate into work and set the tower position in process."""
+    plate = job.model
+    problems = plate.problems()
+    # The engine silently leaves out objects that are wholly off the bed, so refuse here.
+    if problems:
+        raise EngineError("; ".join(problems))
+    if max(o.toolhead for o in plate.objects) > len(job.filaments):
+        raise EngineError("a toolhead in use has no filament chosen")
+    if "wipe_tower_x" not in job.overrides:
+        try:
+            position = plate.tower_position(process)
+        except ValueError as error:
+            raise EngineError(str(error)) from error
+        if position:
+            process["wipe_tower_x"], process["wipe_tower_y"] = ([f"{v:.3f}"] for v in position)
+    exported = work / "plate.3mf"
+    scene.export_3mf(plate, exported)
+    return ["--arrange", "0", str(exported)]
+
+
+def failure_reason(work: Path) -> str | None:
+    """The engine's own explanation of a failed slice, if it left one."""
+    try:
+        result = json.loads((work / "result.json").read_text(encoding="utf-8"))
+        return None if result["return_code"] == 0 else result["error_string"].strip()
+    except (OSError, ValueError, KeyError):
+        return None

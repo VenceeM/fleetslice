@@ -9,6 +9,14 @@ class PrinterError(Exception):
     """A printer could not be reached or refused a request."""
 
 
+class FileOnPrinter(PrinterError):
+    """The upload was refused because a file of that name is already there."""
+
+
+class PrintStarted(PrinterError):
+    """The printer reports that an upload started a print."""
+
+
 @dataclass(frozen=True)
 class Temperature:
     name: str
