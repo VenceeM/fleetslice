@@ -202,17 +202,23 @@ def _into_package(path: Path, meshes, colours) -> bool:
                                    + b'<Default Extension="png" ContentType="image/png"/>'
                                    + types[end:])
 
-            def write(new: Path) -> None:
-                with zipfile.ZipFile(new, "w", zipfile.ZIP_DEFLATED) as out:
-                    for entry in archive.infolist():
-                        out.writestr(entry, changed.get(entry.filename) or archive.read(entry))
-                    for name, data in pictures.items():
-                        out.writestr(name, data)
-
-            _replace_file(path, write)
+            entries = [
+                (entry, changed.get(entry.filename) or archive.read(entry))
+                for entry in archive.infolist()
+            ]
     except (zipfile.BadZipFile, ElementTree.ParseError, ValueError, NotImplementedError,
             RuntimeError, EOFError, zlib.error) as error:
         raise package.PackageError(f"{path.name} is damaged: no picture was added") from error
+
+    def write(new: Path) -> None:
+        with zipfile.ZipFile(new, "w", zipfile.ZIP_DEFLATED) as out:
+            for entry, data in entries:
+                out.writestr(entry, data)
+            for name, data in pictures.items():
+                out.writestr(name, data)
+
+    # Only after the archive is closed: Windows does not replace a file that is open.
+    _replace_file(path, write)
     return True
 
 
