@@ -139,6 +139,7 @@ class PlateObject:
     scale: tuple[float, float, float] = (1.0, 1.0, 1.0)  # in the model's own axes
     mirrored: tuple[bool, bool, bool] = (False, False, False)
     toolhead: int = 1
+    source: tuple[Path, int] | None = None  # model file and object number, for projects
     _cache: tuple | None = field(default=None, repr=False)
 
     def _shape(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -213,12 +214,13 @@ class Plate:
     def load(self, path: Path, toolhead: int = 1) -> list[PlateObject]:
         """Add everything in a model file, keeping the file's layout when it fits."""
         added = []
-        for part in mesh.load(path):
+        for number, part in enumerate(mesh.load(path)):
             low, high = part.triangles.min(axis=(0, 1)), part.triangles.max(axis=(0, 1))
             saved = part.toolhead if part.toolhead in range(1, TOOLHEADS + 1) else None
             added.append(PlateObject(
                 part.name, part.triangles, float(low[0] + high[0]) / 2,
                 float(low[1] + high[1]) / 2, toolhead=saved or toolhead,
+                source=(path.resolve(), number),
             ))
         boxes = [o.bounds() for o in added]
         shift_x = self.bed.centre[0] - (min(b.x0 for b in boxes) + max(b.x1 for b in boxes)) / 2

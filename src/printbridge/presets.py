@@ -1,6 +1,7 @@
 """Named setting presets, project files and prices, saved as JSON."""
 
 import json
+import math
 import os
 import tempfile
 from collections.abc import Mapping
@@ -27,9 +28,40 @@ class Preset:
 
 
 @dataclass(frozen=True)
+class Placement:
+    """Where one object of a project sits on the plate."""
+
+    model: int  # index into Project.models
+    part: int  # which object inside that file
+    name: str
+    x: float
+    y: float
+    rotation: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    scale: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    mirrored: tuple[bool, bool, bool] = (False, False, False)
+    toolhead: int = 1
+
+
+@dataclass(frozen=True)
 class Project:
     settings: Preset
     models: tuple[Path, ...] = ()
+    objects: tuple[Placement, ...] = ()  # empty: lay the models out afresh
+
+
+def last_file() -> Path:
+    return config.config_file().with_name("last-settings.json")
+
+
+def save_last(preset: Preset) -> None:
+    _write(last_file(), asdict(preset) | {"overrides": dict(preset.overrides)})
+
+
+def load_last() -> Preset | None:
+    try:
+        return _preset(_read(last_file()))
+    except PresetError:
+        return None
 
 
 def presets_file() -> Path:
@@ -76,7 +108,8 @@ def save_project(path: Path, project: Project) -> None:
         inside = model.is_relative_to(folder)
         models.append(model.relative_to(folder).as_posix() if inside else str(model))
     settings = asdict(project.settings) | {"overrides": dict(project.settings.overrides)}
-    _write(path, {"version": 1, "settings": settings, "models": models})
+    objects = [asdict(placement) for placement in project.objects]
+    _write(path, {"version": 1, "settings": settings, "models": models, "objects": objects})
 
 
 def load_project(path: Path) -> Project:
@@ -85,7 +118,42 @@ def load_project(path: Path) -> Project:
     models = data.get("models", [])
     if not isinstance(models, list) or not all(isinstance(model, str) for model in models):
         raise PresetError(f"{path.name}: the model list is damaged")
-    return Project(_preset(data.get("settings")), tuple(path.parent / model for model in models))
+    try:
+        objects = tuple(_placement(item, len(models)) for item in data.get("objects", []))
+    except (KeyError, TypeError, ValueError) as error:
+        raise PresetError(f"{path.name}: the object layout is damaged") from error
+    return Project(
+        _preset(data.get("settings")), tuple(path.parent / model for model in models), objects
+    )
+
+
+def _placement(fields, models: int) -> Placement:
+    def triple(key: str, kind: type) -> tuple:
+        values = tuple(kind(value) for value in fields[key])
+        if len(values) != 3:
+            raise ValueError(key)
+        return values
+
+    placement = Placement(
+        int(fields["model"]),
+        int(fields["part"]),
+        str(fields["name"]),
+        float(fields["x"]),
+        float(fields["y"]),
+        triple("rotation", float),
+        triple("scale", float),
+        triple("mirrored", bool),
+        int(fields["toolhead"]),
+    )
+    numbers = [placement.x, placement.y, *placement.rotation, *placement.scale]
+    if not (
+        0 <= placement.model < models
+        and placement.part >= 0
+        and all(math.isfinite(value) for value in numbers)
+        and min(placement.scale) > 0
+    ):
+        raise ValueError("placement")
+    return placement
 
 
 def load_prices() -> Prices:
