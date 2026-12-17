@@ -176,12 +176,17 @@ def _model_order(item: PlateObject) -> np.ndarray:
 def leaves(item: PlateObject) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """What to draw: triangles (n, 3, xyz) as placed, toolhead of each, and its source face."""
     base = _model_order(item)
-    plain = np.ones(len(base), bool)
+    plain = np.ones(len(base), bool)  # faces drawn as they are, in one colour
+    own = np.full(len(base), item.toolhead)
     triangles, heads, faces = [], [], []
     for face, code in item.paint.items():
         if 0 <= face < len(base):
+            node = _decode(code)
+            if isinstance(node, int):  # not split: no geometry to make, which is much faster
+                own[face] = node or item.toolhead
+                continue
             plain[face] = False
-            for corners, state in _leaves(_decode(code), base[face].astype(np.float64)):
+            for corners, state in _leaves(node, base[face].astype(np.float64)):
                 triangles.append(corners)
                 heads.append(state or item.toolhead)
                 faces.append(face)
@@ -191,7 +196,7 @@ def leaves(item: PlateObject) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         everything = everything[:, ::-1]
     return (
         everything,
-        np.r_[np.full(plain.sum(), item.toolhead), heads].astype(np.uint8),
+        np.r_[own[plain], heads].astype(np.uint8),
         np.r_[np.flatnonzero(plain), faces].astype(np.int64),
     )
 

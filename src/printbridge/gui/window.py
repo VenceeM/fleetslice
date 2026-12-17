@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from printbridge import checks, engine, presets, scene
+from printbridge import checks, engine, paint, presets, scene
 from printbridge.gui import advice, theme
 from printbridge.gui.chrome import Chrome
 from printbridge.gui.device import DevicePage
@@ -21,6 +21,7 @@ from printbridge.gui.files import Files
 from printbridge.gui.jobs import DEVICE, PREPARE, PREVIEW, Jobs
 from printbridge.gui.notices import NoticePanel
 from printbridge.gui.objects import ObjectPanel
+from printbridge.gui.paint_mode import PaintMode
 from printbridge.gui.preview import Preview
 from printbridge.gui.sidebar import Sidebar
 from printbridge.gui.slicing import Result, Slicer
@@ -48,6 +49,8 @@ class Window(Chrome, Files, Jobs, QMainWindow):
         self.objects = ObjectPanel(self.document)
         self.sidebar.tabs.addTab(scrolling(self.objects), "Objects")
         self.view = Viewport()
+        self.paint_mode = PaintMode(self.document, self.view)
+        self.sidebar.model_heads = self.model_heads
         self.notices = NoticePanel()
         self.preview = Preview(self.view)
         self.device = DevicePage()
@@ -80,6 +83,9 @@ class Window(Chrome, Files, Jobs, QMainWindow):
         self.view.drag_finished.connect(self.drag_finished)
         self.view.face_picked.connect(self.lay_flat)
         self.view.nudged.connect(self.nudge)
+        self.paint_mode.redraw.connect(self.draw_objects)
+        self.paint_mode.message.connect(self.say)
+        self.paint_mode.done.connect(lambda: self.set_painting(False))
         self.notices.apply_requested.connect(self.sidebar.apply)
         self.slicer.finished.connect(self.sliced)
         self.slicer.failed.connect(self.slice_failed)
@@ -131,6 +137,16 @@ class Window(Chrome, Files, Jobs, QMainWindow):
             return
         self.view.set_bed(self.document.plate.bed)
 
+    def model_heads(self) -> list[int]:
+        """Toolheads the objects print with, support aside."""
+        used = set().union(*(paint.used(item) for item in self.document.plate.objects))
+        return sorted(head for head in used if 1 <= head <= scene.TOOLHEADS) or [1]
+
+    def draw_objects(self, bad: set[int] = frozenset()) -> None:
+        # While painting, the selection is not tinted: it would falsify the colours.
+        selected = None if self.view.painting else self.document.selected
+        self.view.show_objects(self.document.plate.objects, selected, self.sidebar.colours, bad)
+
     def settings_changed(self) -> None:
         self.invalidate("Settings changed. Slice again.")
         self.refresh_scene()
@@ -140,7 +156,7 @@ class Window(Chrome, Files, Jobs, QMainWindow):
         self.refresh_scene()
 
     def selection_changed(self) -> None:
-        if self.document.selected:
+        if self.document.selected and not self.view.painting:
             self.sidebar.tabs.setCurrentIndex(1)
         self.refresh_scene()
 
@@ -164,7 +180,9 @@ class Window(Chrome, Files, Jobs, QMainWindow):
         process = self.process_settings()
         bad = {id(item) for item in plate.out_of_bounds()}
         bad |= {id(item) for pair in plate.overlaps() for item in pair}
-        self.view.show_objects(plate.objects, self.document.selected, self.sidebar.colours, bad)
+        self.draw_objects(bad)
+        self.paint_mode.set_colours(self.sidebar.colours)
+        self.sidebar.update_support_note()
         area = None
         if plate.objects and process:
             try:
@@ -226,6 +244,7 @@ class Window(Chrome, Files, Jobs, QMainWindow):
             (self.delete_action, preparing and chosen),
             (self.arrange_action, preparing and bool(document.plate.objects)),
             (self.flat_action, preparing and bool(document.plate.objects)),
+            (self.paint_action, preparing and bool(document.plate.objects)),
             (self.tower_action, not busy and self.sidebar.ready() and self.executable is not None),
         ):
             action.setEnabled(enabled)
@@ -240,6 +259,8 @@ class Window(Chrome, Files, Jobs, QMainWindow):
         self.tab_actions[PREVIEW].setEnabled(self.result is not None)
         self.sidebar.setEnabled(not busy)
         self.view.editable = not busy
+        if self.view.painting and not (preparing and document.plate.objects):
+            self.set_painting(False)
 
     # Tabs and editing
 
@@ -256,12 +277,31 @@ class Window(Chrome, Files, Jobs, QMainWindow):
         self.empty.setVisible(index == PREPARE and not self.document.plate.objects)
         for widget in self.edit_tools:
             widget.setVisible(not preview)
+        if index != PREPARE:
+            self.set_painting(False)
         self.flat_action.setChecked(False)
         self.view.laying_flat = False
         self.update_actions()
 
     def _show_notice_panel(self) -> None:
         self.notices.setVisible(self.tabs.checkedId() == PREPARE and bool(self.notices.notices))
+
+    def set_painting(self, on: bool) -> None:
+        if on == self.view.painting:
+            self.paint_action.setChecked(on)
+            return
+        if on:
+            self.flat_action.setChecked(False)
+            self.view.laying_flat = False
+        else:
+            self.paint_mode.release()
+        self.view.set_painting(on)
+        self.paint_mode.setVisible(on)
+        self.paint_action.setChecked(on)
+        self.refresh_scene()
+
+    def toggle_paint(self) -> None:
+        self.set_painting(not self.view.painting)
 
     def drag(self, dx: float, dy: float) -> None:
         if item := self.document.selected:
@@ -290,6 +330,8 @@ class Window(Chrome, Files, Jobs, QMainWindow):
     def toggle_flat(self) -> None:
         # A button click leaves the action unchanged, the menu and shortcut toggle it.
         on = not self.view.laying_flat
+        if on:
+            self.set_painting(False)
         self.flat_action.setChecked(on)
         self.view.laying_flat = on
         self.say("Click the face that should rest on the bed. Esc cancels." if on else "")
@@ -302,6 +344,8 @@ class Window(Chrome, Files, Jobs, QMainWindow):
     def escape(self) -> None:
         if self.view.laying_flat:
             self.toggle_flat()
+        elif self.view.painting:
+            self.set_painting(False)
         else:
             self.document.select(None)
 
@@ -311,7 +355,7 @@ class Window(Chrome, Files, Jobs, QMainWindow):
         if not self.confirm_close():
             event.ignore()
             return
-        self.device.stop_watching()
+        self.device.shutdown()
         self.slicer.cancel()
         if self.sidebar.ready():
             try:

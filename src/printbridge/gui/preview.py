@@ -94,9 +94,9 @@ class Preview(QWidget):
         self.view.clear_toolpaths()
         if result:
             self.file_name.setText(result.name)
-            self._recolour()
+            # Before drawing: the slider may still hold the layers of a taller print.
             self.slider.reset(len(result.paths.layer_ends))
-            self._draw()
+            self._recolour()
             self._show_totals()
 
     def _recolour(self) -> None:

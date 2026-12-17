@@ -1,5 +1,6 @@
 """Printer, filament and process settings, like the left column of Orca."""
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from PySide6.QtCore import Signal
@@ -20,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from printbridge import engine, presets
+from printbridge import engine, presets, scene
 from printbridge.gui import theme
 from printbridge.gui.widgets import button, combo, heading, hint, scrolling, swatch_style
 
@@ -39,11 +40,15 @@ class Field:
     choices: tuple[tuple[str, str], ...] = ()  # shown text and value
     percent: bool = False
     flag: bool = False
+    limits: tuple[int, int] | None = None
+    suffix: str = ""
 
 
 def _same(*values: str) -> tuple[tuple[str, str], ...]:
     return tuple((value.capitalize(), value) for value in values)
 
+
+_HEADS = tuple((f"Toolhead {n}", str(n)) for n in range(1, scene.TOOLHEADS + 1))
 
 FIELDS = (
     Field("Strength", "wall_loops", "Wall loops", "2"),
@@ -58,6 +63,12 @@ FIELDS = (
     Field("Support", "support_type", "Type", "tree(auto)", (
         ("Tree (auto)", "tree(auto)"), ("Normal (auto)", "normal(auto)"),
     )),
+    Field("Support", "support_threshold_angle", "Threshold angle", "30", limits=(1, 90),
+          suffix="°"),
+    Field("Support", "support_filament", "Body toolhead", "0",
+          (("Whichever is loaded", "0"), *_HEADS)),
+    Field("Support", "support_interface_filament", "Interface toolhead", "0",
+          (("Same as body", "0"), *_HEADS)),
     Field("Others", "brim_type", "Brim", "auto_brim", (
         ("Auto", "auto_brim"), ("Outer only", "outer_only"), ("Inner only", "inner_only"),
         ("Outer and inner", "outer_and_inner"), ("None", "no_brim"),
@@ -69,6 +80,11 @@ FIELDS = (
 # Settings without a widget that a warning's fix may change. Nothing else is taken from a
 # preset or project file: the engine would accept any setting, including custom G-code.
 _EXTRA_LIMITS = {"brim_width": (0.0, 100.0)}
+# What engine.Support chooses from the materials once an interface toolhead is picked.
+_FROM_MATERIALS = (
+    "support_top_z_distance", "support_bottom_z_distance", "support_interface_spacing",
+    "support_interface_pattern", "independent_support_layer_height",
+)
 
 
 class Sidebar(QWidget):
@@ -84,6 +100,8 @@ class Sidebar(QWidget):
         self._extra: dict[str, str] = {}  # changed settings that have no widget
         self._loading = False
         self.default_toolhead = 1
+        # Set by the window: the toolheads the objects print with.
+        self.model_heads: Callable[[], Sequence[int]] = lambda: (1,)
 
         top = QWidget()
         layout = QVBoxLayout(top)
@@ -141,6 +159,8 @@ class Sidebar(QWidget):
             label = QLabel(spec.label)
             self.fields[spec.key], self._labels[spec.key] = widget, label
             forms[spec.tab].addRow(label, widget)
+        self.support_note = hint()
+        forms["Support"].addRow(self.support_note)
         column.addWidget(groups)
         self.extra_label = hint()
         column.addWidget(self.extra_label)
@@ -175,10 +195,12 @@ class Sidebar(QWidget):
             for text, value in spec.choices:
                 widget.addItem(text, value)
             widget.currentIndexChanged.connect(lambda _: self._edited())
+            if spec.key in ("support_filament", "support_interface_filament"):
+                widget.activated.connect(lambda _: self._support_toolhead_chosen())
         else:
-            widget = QSpinBox(minimum=0, maximum=100 if spec.percent else 50)
-            if spec.percent:
-                widget.setSuffix(" %")
+            low, high = spec.limits or (0, 100 if spec.percent else 50)
+            widget = QSpinBox(minimum=low, maximum=high)
+            widget.setSuffix(" %" if spec.percent else spec.suffix)
             widget.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
             widget.valueChanged.connect(lambda _: self._edited())
         return widget
@@ -202,6 +224,12 @@ class Sidebar(QWidget):
         else:
             widget.setValue(round(float(value.rstrip("%"))))
 
+    def _support_toolhead_chosen(self) -> None:
+        """Settings restored for other toolheads must not survive a new choice."""
+        for key in _FROM_MATERIALS:
+            self._extra.pop(key, None)
+        self._edited()
+
     def _edited(self) -> None:
         if not self._loading:
             self._mark()
@@ -216,6 +244,51 @@ class Sidebar(QWidget):
         self.extra_label.setText(f"Also changed: {extra}" if extra else "")
         self.extra_label.setVisible(bool(extra))
         self.reset_button.setVisible(bool(overrides))
+        self.update_support_note()
+
+    def _support(self) -> tuple[dict[str, str], str]:
+        """Settings that follow from the support toolheads, and what to tell the user."""
+        if not self.ready() or "support_interface_filament" not in self.fields:
+            return {}, ""
+        if not self.fields["enable_support"].isChecked():
+            return {}, ""
+        try:
+            body = int(self.fields["support_filament"].currentData())
+            interface = int(self.fields["support_interface_filament"].currentData())
+            if not interface:
+                return {}, ""
+            types = [
+                str((self.resolved_filament(n).get("filament_type") or [""])[0])
+                for n in range(1, len(self.filaments) + 1)
+            ]
+            heads = list(self.model_heads())
+            settings = engine.Support(
+                body_toolhead=body, interface_toolhead=interface
+            ).overrides(types, heads)
+        except (ValueError, IndexError, engine.EngineError):
+            return {}, ""
+        for key in ("enable_support", "support_type", "support_threshold_angle"):
+            del settings[key]  # these have their own fields
+        model = "/".join(sorted({types[head - 1] for head in heads}))
+        if settings["support_top_z_distance"] == "0":
+            note = (f"Interface in {types[interface - 1]} under {model}: different materials, "
+                    "so it touches the model and is solid.")
+        else:
+            note = (f"Interface in {types[interface - 1]}, which the model uses too, so a "
+                    "0.2 mm gap is left to get it off.")
+        return settings, note
+
+    def update_support_note(self) -> None:
+        note = self._support()[1]
+        self.support_note.setText(note)
+        self.support_note.setVisible(bool(note))
+
+    def slicing_overrides(self) -> dict[str, str]:
+        """The changed settings plus what follows from them; what a slice is made with.
+
+        Presets and projects keep only overrides(), so the rest follows the materials.
+        """
+        return self.overrides() | self._support()[0]
 
     # Profiles
 
@@ -289,8 +362,13 @@ class Sidebar(QWidget):
         try:
             for key, value in changes.items():
                 try:
+                    if key in engine.SUPPORT_SETTINGS:
+                        if not engine.valid_support_setting(key, value):
+                            raise ValueError(key)
                     if key in specs:
                         self._set(specs[key], value)
+                    elif key in engine.SUPPORT_SETTINGS:
+                        self._extra[key] = value
                     else:
                         low, high = _EXTRA_LIMITS[key]
                         if not low <= float(value) <= high:
@@ -304,7 +382,8 @@ class Sidebar(QWidget):
         return refused
 
     def resolved_process(self) -> dict:
-        return self.profiles.resolve("process", self.process.currentText()) | self.overrides()
+        preset = self.profiles.resolve("process", self.process.currentText())
+        return preset | self.slicing_overrides()
 
     def resolved_filament(self, toolhead: int) -> dict:
         return self.profiles.resolve("filament", self.filaments[toolhead - 1].currentText())

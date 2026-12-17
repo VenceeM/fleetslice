@@ -52,6 +52,8 @@ class Chrome:
         self.arrange_action = self._action("Arrange", self.arrange, "A")
         self.flat_action = self._action("Lay flat on a face", self.toggle_flat, "F")
         self.flat_action.setCheckable(True)
+        self.paint_action = self._action("Paint toolheads", self.toggle_paint, "P")
+        self.paint_action.setCheckable(True)
         self.escape_action = self._action("Cancel / deselect", self.escape, "Esc")
         self.view_action = self._action("Reset view", self.view.reset_camera, "0")
         self.top_action = self._action("Top view", self.view.top_view, "7")
@@ -124,6 +126,7 @@ class Chrome:
             self._tool(self.add_action, "+ Add"),
             self._tool(self.arrange_action, "Arrange"),
             self._tool(self.flat_action, "Lay flat"),
+            self._tool(self.paint_action, "Paint"),
             self._tool(self.duplicate_action, "Duplicate"),
             self._tool(self.delete_action, "Delete"),
         ]
@@ -143,6 +146,7 @@ class Chrome:
         stage = QVBoxLayout()
         stage.setSpacing(0)
         stage.addWidget(self._view_bar())
+        stage.addWidget(self.paint_mode)
         stage.addWidget(self.view, 1)
         stage.addWidget(self.notices)
         row.addLayout(stage, 1)

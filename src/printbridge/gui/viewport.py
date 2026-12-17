@@ -7,10 +7,13 @@ import pyqtgraph.opengl as gl
 from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtGui import QColor, QVector3D
 
-from printbridge import mesh, scene
+from printbridge import mesh, paint, scene
 from printbridge.gui import picking, theme
 
 _CLICK = 4  # pixels the mouse may move and still count as a click
+_STROKE_STEP = 6  # pixels between the dabs of a paint stroke
+_STROKE_DABS = 12  # most dabs made for one mouse movement
+_DAB_BUDGET = 500_000  # dabs times triangles, so that large meshes keep up
 
 
 def rgba(name: str, alpha: float = 1.0) -> tuple[float, float, float, float]:
@@ -33,6 +36,10 @@ class Viewport(gl.GLViewWidget):
     drag_finished = Signal()
     face_picked = Signal(object, int)  # object and triangle, while laying flat
     nudged = Signal(float, float)
+    paint_pressed = Signal(object, int, object)  # object, triangle, point on it
+    paint_moved = Signal(object, int, object)
+    paint_released = Signal()
+    hovered = Signal(object, int, object)  # as above, or (None, 0, None), while painting
 
     def __init__(self) -> None:
         super().__init__()
@@ -43,9 +50,12 @@ class Viewport(gl.GLViewWidget):
         self.objects: list[scene.PlateObject] = []
         self.laying_flat = False
         self.editable = True
+        self.painting = False  # the left button paints instead of moving objects
+        self._stroke = False
+        self._ring: gl.GLLinePlotItem | None = None
         self._preview = False
         self._bed_items: list = []
-        self._meshes: dict[int, tuple[tuple, gl.GLMeshItem]] = {}
+        self._meshes: dict[int, tuple[tuple, gl.GLMeshItem, object]] = {}
         self._tower: list = []
         self._lines: gl.GLLinePlotItem | None = None
         self._press: QPointF | None = None
@@ -114,31 +124,41 @@ class Viewport(gl.GLViewWidget):
             colour = colours[(item.toolhead - 1) % len(colours)]
             chosen, wrong = item is selected, id(item) in bad
             key = (
-                id(item.triangles), item.rotation, item.scale, item.mirrored, colour, chosen, wrong
+                id(item.triangles), id(item.paint), item.rotation, item.scale, item.mirrored,
+                colour, tuple(colours) if item.paint else None, chosen, wrong,
             )
             old = self._meshes.get(id(item))
             if old is None or old[0] != key:
                 if old:
                     self.removeItem(old[1])
-                self._meshes[id(item)] = key, self._build(item, colour, chosen, wrong)
+                node = self._build(item, colours, chosen, wrong)
+                # The paint is kept so that its id cannot be reused by a later one.
+                self._meshes[id(item)] = key, node, item.paint
             node = self._meshes[id(item)][1]
             node.resetTransform()
             node.translate(item.x, item.y, 0)
             node.setVisible(not self._preview)
 
     def _build(
-        self, item: scene.PlateObject, colour: str, chosen: bool, wrong: bool
+        self, item: scene.PlateObject, colours: list[str], chosen: bool, wrong: bool
     ) -> gl.GLMeshItem:
-        local = item.placed() - np.array([item.x, item.y, 0], np.float32)
-        base = np.array(rgba(colour)[:3])
+        palette = np.array([rgba(colour)[:3] for colour in colours], np.float32)
         if wrong:
-            base = base * 0.35 + np.array(rgba(theme.SEVERITY["error"])[:3]) * 0.65
+            error = np.array(rgba(theme.SEVERITY["error"])[:3], np.float32)
+            palette = palette * 0.35 + error * 0.65
         if chosen:
-            base = base * 0.7 + np.array(rgba(theme.ACCENT)[:3]) * 0.3
+            palette = palette * 0.7 + np.array(rgba(theme.ACCENT)[:3], np.float32) * 0.3
+        if item.paint:
+            placed, heads, _ = paint.leaves(item)
+        else:
+            placed, heads = item.placed(), np.full(len(item.triangles), item.toolhead)
+        local = placed - np.array([item.x, item.y, 0], np.float32)
+        faces = mesh.face_colours(local, (1.0, 1.0, 1.0))
+        faces[:, :3] *= palette[(heads.astype(int) - 1) % len(palette)]
         node = gl.GLMeshItem(
             vertexes=local.reshape(-1, 3),
             faces=np.arange(len(local) * 3).reshape(-1, 3),
-            faceColors=mesh.face_colours(local, tuple(base)),
+            faceColors=faces,
             smooth=False,
         )
         self.addItem(node)
@@ -149,6 +169,31 @@ class Viewport(gl.GLViewWidget):
             )
             outline.setParentItem(node)
         return node
+
+    def show_brush(self, point: np.ndarray, normal: np.ndarray, radius: float) -> None:
+        """Outline the brush on the face under the cursor."""
+        side = np.cross(normal, (0.0, 0.0, 1.0) if abs(normal[2]) < 0.9 else (1.0, 0.0, 0.0))
+        side /= np.linalg.norm(side)
+        other = np.cross(normal, side)
+        angle = np.linspace(0, 2 * np.pi, 49)[:, None]
+        ring = point + normal * 0.15 + radius * (np.cos(angle) * side + np.sin(angle) * other)
+        if self._ring is None:
+            self._ring = gl.GLLinePlotItem(color=(1, 1, 1, 1), width=2, glOptions="translucent")
+            self.addItem(self._ring)
+        self._ring.setData(pos=ring.astype(np.float32))
+        self._ring.setVisible(True)
+
+    def hide_brush(self) -> None:
+        if self._ring:
+            self._ring.setVisible(False)
+
+    def set_painting(self, on: bool) -> None:
+        self.painting = on
+        self._stroke = False
+        self.setMouseTracking(on)
+        self.setCursor(Qt.CursorShape.CrossCursor if on else Qt.CursorShape.ArrowCursor)
+        if not on:
+            self.hide_brush()
 
     def show_tower(self, area: scene.Rect | None, height: float) -> None:
         for item in self._tower:
@@ -193,8 +238,10 @@ class Viewport(gl.GLViewWidget):
 
     def set_preview(self, preview: bool) -> None:
         self._preview = preview
-        for _, node in self._meshes.values():
+        for _, node, _ in self._meshes.values():
             node.setVisible(not preview)
+        if preview:
+            self.hide_brush()
         for item in self._tower:
             item.setVisible(not preview)
         if self._lines:
@@ -243,7 +290,11 @@ class Viewport(gl.GLViewWidget):
         if event.button() != Qt.MouseButton.LeftButton or self._preview or not self.editable:
             return
         hit = self.pick(event.position())
-        if self.laying_flat:
+        if self.painting:
+            if hit:
+                self._stroke = True
+                self.paint_pressed.emit(*hit)
+        elif self.laying_flat:
             if hit:
                 self.face_picked.emit(hit[0], hit[1])
                 self._press = None
@@ -253,9 +304,11 @@ class Viewport(gl.GLViewWidget):
                 self._grab = float(hit[2][2]), hit[2]
 
     def mouseMoveEvent(self, event) -> None:
+        position = event.position()
+        if self.painting and not self._preview and self._move_paint(position, event.buttons()):
+            return
         if self._press is None or self._last is None:
             return
-        position = event.position()
         if not self._moved and (position - self._press).manhattanLength() < _CLICK:
             return
         self._moved = True
@@ -275,13 +328,43 @@ class Viewport(gl.GLViewWidget):
         else:
             self.pan(step.x(), step.y(), 0, relative="view-upright")
 
+    def _move_paint(self, position: QPointF, buttons) -> bool:
+        """Follow the cursor while painting. False leaves the movement to turn or pan."""
+        if self._stroke and buttons & Qt.MouseButton.LeftButton:
+            step = position - self._last
+            faces = sum(len(item.triangles) for item in self.objects)
+            most = max(1, min(_STROKE_DABS, _DAB_BUDGET // max(1, faces)))
+            dabs = min(most, max(1, round(step.manhattanLength() / _STROKE_STEP)))
+            for number in range(1, dabs + 1):
+                if hit := self.pick(self._last + step * (number / dabs)):
+                    self.paint_moved.emit(*hit)
+                    if number == dabs:
+                        self.hovered.emit(*hit)
+            self._last = position
+            return True
+        if not buttons:
+            self.hovered.emit(*(self.pick(position) or (None, 0, None)))
+            return True
+        return False
+
+    def leaveEvent(self, event) -> None:
+        self.hide_brush()
+        super().leaveEvent(event)
+
     def mouseReleaseEvent(self, event) -> None:
+        if self._stroke:
+            if event.button() == Qt.MouseButton.LeftButton:
+                self._stroke = False
+                self._press = None
+                self.paint_released.emit()
+            return
         if self._dragging:
             self.drag_finished.emit()
         elif (
             self._press is not None and not self._moved and self._grab is None
             and event.button() == Qt.MouseButton.LeftButton
             and self.editable and not self._preview and not self.laying_flat
+            and not self.painting
         ):
             self.picked.emit(None)  # a click on the empty bed, not the start of an orbit
         self._press = self._grab = None

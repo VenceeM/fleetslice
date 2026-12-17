@@ -41,7 +41,8 @@ class Document(QObject):
     @staticmethod
     def _signature(snapshot: tuple) -> tuple:
         return tuple(
-            (id(o.triangles), o.name, o.x, o.y, o.rotation, o.scale, o.mirrored, o.toolhead)
+            (id(o.triangles), id(o.paint), o.name, o.x, o.y, o.rotation, o.scale, o.mirrored,
+             o.toolhead)
             for o in snapshot[0]
         )
 
@@ -85,6 +86,7 @@ class Document(QObject):
             return
         target.append(self._snapshot())
         objects, index = source.pop()
+        self._before = None  # a drag or stroke under way no longer has a starting point
         self.plate.objects = [replace(item) for item in objects]
         self.selected = None if index is None else self.plate.objects[index]
         self.changed.emit()
@@ -136,7 +138,7 @@ class Document(QObject):
                 models.append(path)
             placements.append(presets.Placement(
                 models.index(path), part, item.name, item.x, item.y,
-                item.rotation, item.scale, item.mirrored, item.toolhead,
+                item.rotation, item.scale, item.mirrored, item.toolhead, item.paint,
             ))
         return presets.Project(settings, tuple(models), tuple(placements))
 
@@ -158,8 +160,12 @@ class Document(QObject):
                 if p.part >= len(parts.get(p.model, [])):
                     problems.append(f"{p.name} is missing")
                     continue
+                triangles = parts[p.model][p.part].triangles
+                codes = {face: code for face, code in p.paint.items() if face < len(triangles)}
+                if len(codes) != len(p.paint):
+                    problems.append(f"some painting of {p.name} no longer fits its model")
                 plate.objects.append(scene.PlateObject(
-                    p.name, parts[p.model][p.part].triangles, p.x, p.y, p.rotation, p.scale,
-                    p.mirrored, p.toolhead, (project.models[p.model].resolve(), p.part),
+                    p.name, triangles, p.x, p.y, p.rotation, p.scale, p.mirrored, p.toolhead,
+                    (project.models[p.model].resolve(), p.part), codes,
                 ))
         return problems

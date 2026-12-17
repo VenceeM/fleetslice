@@ -1,6 +1,7 @@
 # printbridge
 
-A slicer for the Snapmaker U1, plus a way to send files to your printer without starting them.
+A slicer for the Snapmaker U1, with a dashboard and print queue for several printers. A print is
+only ever started by the queue, and only under the rules below.
 Written in Python with PySide6. The slicing itself is done by an installed
 [Snapmaker Orca](https://github.com/Snapmaker/OrcaSlicer/releases); printbridge is the window
 around it.
@@ -19,6 +20,11 @@ Install [uv](https://docs.astral.sh/uv/) first. If Orca is not found, use "Locat
 - Type position, rotation and scale; mirror; lay flat by clicking a face; duplicate, delete,
   arrange; undo and redo.
 - Choose a toolhead for each object. A reserved prime tower area is shown when needed.
+- Paint toolheads onto objects (P): brush with a chosen radius, flood fill up to sharp edges,
+  height range, erase. Each stroke is one undo step, and projects keep the painting.
+- Support: type, threshold angle, and the toolheads for the support body and its interface. An
+  interface in a material the model does not use (say PETG under PLA) touches the model and is
+  solid; otherwise a 0.2 mm gap is left so that it comes off.
 - Printer, plate, filament per toolhead, process preset, and the most used process settings.
   Changed settings are coloured.
 - Warnings under the view: objects off the bed or overlapping, open meshes, overhangs without
@@ -32,11 +38,31 @@ Install [uv](https://docs.astral.sh/uv/) first. If Orca is not found, use "Locat
 
 **Device**
 
-- Save Moonraker (including the U1), OctoPrint or PrusaLink printers.
-- Ask for status, or upload the sliced G-code after a confirmation. **Uploading never starts a
-  print.** An existing file is only replaced after a second confirmation.
+- Save Moonraker (including the U1), OctoPrint or PrusaLink printers, each with its model, nozzle
+  size and loaded filament. Saving a new or changed connection needs the printer to answer.
+- A card per printer: state, progress, time left, temperatures, filament per toolhead, a camera
+  picture on request, pause, resume and cancel.
+- Upload the sliced G-code after a confirmation. **Uploading never starts a print.** An existing
+  file is only replaced after a second confirmation.
 - Watch a folder and upload new G-code from it until you stop.
-- A printer is contacted only when you press a button, and by a folder watch you started.
+- Nothing is contacted by opening the window or the tab. A printer is contacted when you press a
+  button for it, and repeatedly only after you start monitoring, the dispatcher or a folder watch.
+
+**Print queue**
+
+Queue the sliced plate or G-code files with a number of copies and a priority. The dispatcher,
+off when the window opens, uploads each copy to an idle printer whose model, nozzle and material
+(optionally colour) match. The queue shows why a job is waiting, asks you about anything it cannot
+tell, and keeps a history.
+
+A queued print is **started** only if all of this holds:
+
+1. You turned on "Auto-start" for that printer (off by default).
+2. You pressed "Bed is clear…" for it after its last print. Each start uses this up.
+3. The dispatcher is running, and the printer is idle when asked again just before starting.
+
+A start whose outcome is unknown is never repeated. Changing a printer's address turns auto-start
+off. Everyone who can use this computer account can use these controls.
 
 **Also**
 
@@ -55,8 +81,14 @@ Defaults are the U1 with 0.4 mm nozzles: 0.20mm Standard, Generic PLA, Textured 
 ## Limits and what has not been checked
 
 - **No G-code from this program has been printed.** Check the preview and watch the first layer.
-- **No real printer has been contacted** by the tests. The connectors are tested against stand-in
-  servers that follow the documented APIs.
+- **No real printer has been contacted** by the tests. The connectors, dashboard and queue were
+  tried only against stand-ins on this computer that follow the documented APIs. Starting, pausing,
+  cancelling, the camera and the filament report have never met real hardware.
+- The bed is never checked by the software. It relies on your "Bed is clear".
+- The queue only follows prints while the dispatcher (window or command line) runs, and only one
+  dispatcher can run at a time. Closing the window stops it.
+- Painted G-code was checked by reading it, not printed. On meshes of a few hundred thousand
+  triangles brush strokes lag, and a fast stroke can leave gaps.
 - Only tried on Linux (Wayland) with Snapmaker Orca 2.4.2 and the U1 0.4 mm profiles. Windows
   and macOS run the automated tests in CI only; the window and engine lookup are untested there.
   Other printers and nozzle sizes offered in the list are untested.
@@ -64,8 +96,8 @@ Defaults are the U1 with 0.4 mm nozzles: 0.20mm Standard, Generic PLA, Textured 
   waits. Cost assumes the average power draw you enter.
 - The prime tower area is an estimate of where the engine will build it.
 - The overhang and adhesion warnings are simple geometric rules and can be wrong both ways.
-- Only the process settings shown can be edited; there is no per-object process setting, support
-  painting, cutting or mesh repair. Do those in Orca.
+- Only the process settings shown can be edited; there is no per-object process setting, painting
+  of where support goes, cutting or mesh repair. Do those in Orca.
 - Slicing very large meshes pauses the window briefly while the plate is written out.
 - The prime tower can be printed faster than a filament's maximum volumetric speed (seen: 20
   against 12 mm³/s for PLA). That is how the engine builds it.
@@ -82,6 +114,9 @@ Defaults are the U1 with 0.4 mm nozzles: 0.20mm Standard, Generic PLA, Textured 
     uv run printbridge upload u1 model.gcode
     uv run printbridge watch u1 ~/gcode
     uv run printbridge slice model.stl --out ~/gcode
+    uv run printbridge fleet
+    uv run printbridge queue list
+    uv run printbridge dispatch
 
 `add` also takes `--kind octoprint` or `--kind prusalink`. Secrets are asked for, or read from
 `PRINTBRIDGE_API_KEY` or `PRINTBRIDGE_PASSWORD`, never taken as arguments. They are stored in

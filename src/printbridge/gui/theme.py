@@ -75,6 +75,14 @@ QMenu::item {{ padding: 6px 28px 6px 16px; }}
 QMenu::item:selected {{ background: {ACCENT}; }}
 QMenu::item:disabled {{ color: #66666b; }}
 QScrollArea {{ border: none; }}
+#card {{ background: #35353a; border: 1px solid #4a4a50; border-radius: 8px; }}
+#card QWidget {{ background: transparent; }}
+#card QPushButton {{ background: #45454b; padding: 4px 9px; }}
+#card QPushButton#primary {{ background: {ACCENT}; }}
+#card QPushButton:disabled {{ background: #38383d; }}
+#card QProgressBar {{ background: #222226; }}
+QProgressBar {{ background: #222226; border: none; border-radius: 4px; text-align: center; }}
+QProgressBar::chunk {{ background: {ACCENT}; border-radius: 4px; }}
 QScrollBar:vertical {{ width: 8px; background: transparent; margin: 0; }}
 QScrollBar::handle:vertical {{ background: #5a5a62; border-radius: 4px; min-height: 24px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
