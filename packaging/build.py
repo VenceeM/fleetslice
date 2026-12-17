@@ -131,7 +131,10 @@ def bundle_libraries(engine: Path, name: str) -> None:
     search = engine_search(engine)  # before the libraries are copied in
     libraries.mkdir(exist_ok=True)
     for library, path in linked_libraries(engine / "bin" / name, search).items():
-        if path.is_relative_to(engine) or library.startswith(HOST_LIBRARIES):
+        # orca-runtime is Orca's fallback folder, which its launcher does not always search,
+        # so what is found there is copied like a system library.
+        own = path.is_relative_to(engine) and "orca-runtime" not in path.parts
+        if own or library.startswith(HOST_LIBRARIES):
             continue
         shutil.copy2(path.resolve(), libraries / library)
     (engine / "AppRun").rename(engine / "AppRun.orca")
@@ -386,7 +389,8 @@ def main() -> None:
         scratch = work / "unpack"
         scratch.mkdir()
         unpack_engine(archive, inside / folder, scratch, program_name)
-        shutil.rmtree(scratch)
+        if scratch.exists():  # on Windows the whole folder may have been moved
+            shutil.rmtree(scratch)
     if SYSTEM == "linux":
         check_self_contained(app)
 
