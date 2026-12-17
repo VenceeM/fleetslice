@@ -113,6 +113,8 @@ class Comfort:
             return "Nothing to redo."
         if action is self.export_action:
             return "Slice the plate first."
+        if self.working and action in (self.repair_action, self.orient_action):
+            return f"{self.working}…"
         if not self.document.plate.objects:
             return "Add a model first."
         if action is self.paint_action and self.document.plate.bed.toolheads == 1:

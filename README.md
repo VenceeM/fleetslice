@@ -30,8 +30,8 @@ with one filament per print. What Fleetslice adds is what happens around it.
 Fleetslice slices with Snapmaker Orca's engine and adds what you need to run several printers: a
 job queue that matches each print to a suitable printer, guarded auto-start and folder automation.
 
-**Not available yet:** painted supports and seams, adaptive layer height, vase mode, mesh repair,
-cut connectors, custom G-code and Full Spectrum colour mixing.
+**Not available yet:** painted supports and seams, adaptive layer height, vase mode, cut
+connectors, custom G-code and Full Spectrum colour mixing.
 
 ## Features
 
@@ -39,6 +39,7 @@ cut connectors, custom G-code and Full Spectrum colour mixing.
 - STL, OBJ and 3MF files, several objects per plate
 - Move, rotate, scale, mirror, lay flat, duplicate, auto-arrange, undo and redo
 - Cut a model at any height or side-to-side plane into closed parts
+- Repair simple mesh faults and auto-orient a model, both undoable
 - Paint colours with a brush, fill or height range
 - Normal or tree supports, with a separate toolhead for the contact layer
 - Warnings for overhangs, poor bed grip, open meshes and material mismatches
@@ -62,6 +63,7 @@ cut connectors, custom G-code and Full Spectrum colour mixing.
 - Progress, temperatures, loaded filament and camera where the printer provides them
 - Pause, resume and cancel
 - Uploading never starts a print
+- Filament spools with estimated weight left, and print statistics
 
 ![Dashboard with three simulated printers](docs/images/dashboard.png)
 

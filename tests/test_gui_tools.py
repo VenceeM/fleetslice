@@ -1,0 +1,173 @@
+"""Repair, auto-orient, thumbnails, spools and statistics in the window."""
+
+import os
+import time
+
+import numpy as np
+import pytest
+
+from fleetslice import engine, fleet, inventory, package, print_queue, scene, thumbnails
+from fleetslice.connectors import Filament
+from fleetslice.gui import waiting
+
+QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+
+
+@pytest.fixture(scope="module")
+def application():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+@pytest.fixture
+def window(application, tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings
+
+    from fleetslice.gui import window as window_module
+
+    monkeypatch.setenv("FLEETSLICE_CONFIG", str(tmp_path / "printers.json"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    ini = str(tmp_path / "settings.ini")
+    monkeypatch.setattr(
+        window_module, "QSettings", lambda *_: QSettings(ini, QSettings.Format.IniFormat)
+    )
+
+    def none_found(chosen=None):
+        raise engine.EngineError("Snapmaker Orca was not found")
+
+    monkeypatch.setattr(engine, "load_engines", none_found)
+    made = window_module.Window()
+    made.reports = []
+    made.show_report = lambda title, text: made.reports.append(text)
+    yield made
+    made.mark_saved()
+    made.close()
+
+
+def pump(application, ready):
+    end = time.monotonic() + 10
+    while not ready():
+        assert time.monotonic() < end, "timed out"
+        application.processEvents()
+        time.sleep(0.01)
+
+
+def box(x=20.0, y=20.0, z=20.0):
+    corners = np.array([[i, j, k] for i in (0, x) for j in (0, y) for k in (0, z)], np.float32)
+    faces = [(0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5), (0, 4, 5), (0, 5, 1),
+             (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 5, 7), (1, 7, 3)]
+    return corners[np.array(faces)]
+
+
+def add(window, triangles, name="part"):
+    with window.document.editing() as plate:
+        item = plate.add(triangles, name)
+    window.document.select(item)
+    return item
+
+
+@pytest.mark.parametrize("big", [False, True])
+def test_repair_closes_holes_and_can_be_undone(window, application, monkeypatch, big):
+    from fleetslice.gui import model_tools
+
+    if big:
+        monkeypatch.setattr(model_tools, "BIG", 1)  # through the worker thread
+    add(window, box()[:-1])
+    assert window.repair_action.isEnabled()
+    window.repair_open_meshes()
+    pump(application, lambda: not window.working)
+    assert len(window.document.plate.objects[0].triangles) == 12
+    assert "holes closed" in window.reports[-1]
+    window.document.undo()
+    assert len(window.document.plate.objects[0].triangles) == 11
+
+
+def test_repair_leaves_a_model_edited_meanwhile(window, application, monkeypatch):
+    from fleetslice.gui import model_tools
+
+    monkeypatch.setattr(model_tools, "BIG", 1)
+    item = add(window, box()[:-1])
+    window.repair_selected()
+    item.paint = {0: "4"}
+    pump(application, lambda: not window.working)
+    assert len(item.triangles) == 11 and "left alone" in window.reports[-1]
+
+
+def test_auto_orient_lays_a_plate_down_and_explains(window):
+    item = add(window, box(2, 30, 40))
+    window.auto_orient_selected()
+    assert item.size[2] == pytest.approx(2, abs=0.01)
+    assert "rests on the bed" in window.message.text()
+    window.document.undo()
+    assert window.document.plate.objects[0].size[2] == pytest.approx(40, abs=0.01)
+
+
+def test_pictures_are_added_and_failure_is_only_a_warning(tmp_path, monkeypatch):
+    from fleetslice.gui.slicing import add_pictures
+
+    plate = scene.Plate()
+    plate.add(box(), "part")
+    path = tmp_path / "a.gcode"
+    path.write_text("; thumbnails = 48x48/PNG\nG28\n")
+    assert add_pictures(path, plate, ("#FF0000",)) == ""
+    assert "; thumbnail begin 48x48" in path.read_text()
+
+    def broken(*_):
+        raise package.PackageError("damaged")
+
+    monkeypatch.setattr(thumbnails, "embed_plate", broken)
+    assert "damaged" in add_pictures(path, plate, ("#FF0000",))
+
+
+def queued(grams):
+    tools = (print_queue.Tool(0, "PLA", None, grams),)
+    return print_queue.Job("j", "part.gcode", 1, 0, "Snapmaker U1", (0.4,), tools)
+
+
+def test_a_light_spool_is_a_waiting_reason(tmp_path):
+    from fleetslice import config
+
+    store = inventory.Inventory(tmp_path)
+    spool = store.add("Red", "PLA", 1000, remaining=5)
+    store.assign(spool.id, "u1", 0)
+    printer = config.Printer("http://127.0.0.1:1", "moonraker", model="Snapmaker U1",
+                             nozzles=(0.4,), filaments=(Filament("PLA"),))
+    job = queued(50.0)
+    state = print_queue.State(jobs={job.id: job})
+    status = type("Status", (), {"state": "standby", "filename": None})()
+    found = {"u1": fleet.Snapshot("u1", printer, status, filaments=printer.filaments)}
+    usage = store.load()
+    assert print_queue.incompatibility(job, found["u1"]) is None
+    assert "not enough filament" in waiting.reason(job, state, found, True, usage)
+    usage.hold_when_low = False
+    assert "Low filament" in waiting.reason(job, state, found, True, usage)
+
+
+def test_spools_and_statistics_show_the_records(window, application):
+    device = window.device
+    store = print_queue.PrintQueue().inventory
+    spool = store.add("Red", "PLA", 1000)
+    store.assign(spool.id, "u1", 1)
+    device.queue.reload()
+    pump(application, lambda: device.spools.list.count() == 1)
+    assert "toolhead 2" in device.spools.list.item(0).text()
+    record = inventory.Record("r", "part", "u1", "done", time.time(), 3600, (12.0,), ("PLA",),
+                              (None,))
+    device.statistics.show_records([record])
+    assert device.statistics.values["done"].text() == "1"
+    assert device.statistics.values["grams"].text() == "12 g"
+    window.show_device("Statistics")
+    assert device.tabs.tabText(device.tabs.currentIndex()) == "Statistics"
+
+
+def test_the_spool_dialog_asks_for_a_name(application):
+    from fleetslice.gui.spools import SpoolDialog
+
+    dialog = SpoolDialog(["u1"])
+    dialog._check()
+    assert dialog.result() == 0 and "name" in dialog.message.text()
+    dialog.name.setText("Red")
+    dialog.weight.setValue(750)
+    dialog._check()
+    assert dialog.values()["remaining"] == 750 and dialog.loaded() == (None, 0)
+

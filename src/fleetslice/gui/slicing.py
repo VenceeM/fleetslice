@@ -2,12 +2,12 @@
 
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, Signal
 
-from fleetslice import engine, gcode, package
+from fleetslice import engine, gcode, package, scene, thumbnails
 from fleetslice.gui.workers import Workers
 
 
@@ -20,6 +20,7 @@ class Result:
     name: str  # suggested file name
     filaments: tuple[str, ...]  # colours, one per toolhead
     work: tempfile.TemporaryDirectory
+    warning: str = ""  # something that did not work but does not stop printing
 
     def discard(self) -> None:
         self.work.cleanup()
@@ -49,6 +50,17 @@ def read_result(raw: Path, process: Callable[[str], str] | None) -> tuple[Path, 
     else:
         raw.replace(final)
     return final, gcode.parse(text)
+
+
+def add_pictures(path: Path, plate: scene.Plate, colours: tuple[str, ...]) -> str:
+    """Put a picture of the plate into the print file. Returns a warning if that failed."""
+    if plate.bed.toolheads == 1:  # everything prints in the one filament
+        colours = colours[:1]
+    try:
+        thumbnails.embed_plate(path, plate, colours)
+    except (OSError, package.PackageError) as error:
+        return f"The print file has no preview picture ({error}). It prints the same."
+    return ""
 
 
 class Slicer(QObject):
@@ -82,6 +94,8 @@ class Slicer(QObject):
             raise
         self._work, self._name, self._post = work, name, postprocess
         self._colours = job.colours
+        # As sliced: the window's plate may be edited while the engine runs.
+        self._plate = scene.Plate(job.model.bed, [replace(item) for item in job.model.objects])
         self.busy = True
         self.process.setWorkingDirectory(work.name)
         self.process.start(str(executable), arguments)
@@ -122,7 +136,7 @@ class Slicer(QObject):
         run, folder, post = self._run, self._work, self._post
         # The thread owns the folder now; cancelling must not delete it under the reader.
         self._work = None
-        name, colours = self._name, self._colours
+        name, colours, plate = self._name, self._colours, self._plate
         if package.is_package(made):
             name = name.removesuffix(".gcode") + package.SUFFIX
 
@@ -131,12 +145,17 @@ class Slicer(QObject):
                 folder.cleanup()
                 return
             self.busy = False
-            final, paths = value
-            self.finished.emit(Result(final, paths, name, colours, folder))
+            final, paths, warning = value
+            self.finished.emit(Result(final, paths, name, colours, folder, warning))
 
         def failed(error: Exception) -> None:
             folder.cleanup()
             if run == self._run:
                 self._fail(f"Could not use the sliced file: {error}")
 
-        self.workers.run(lambda: read_result(made, post), done, failed)
+        def read() -> tuple:
+            final, paths = read_result(made, post)
+            # After any post-processing, so that export and upload carry the picture.
+            return final, paths, add_pictures(final, plate, colours)
+
+        self.workers.run(read, done, failed)

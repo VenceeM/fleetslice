@@ -58,6 +58,14 @@ class Chrome:
         self.settings_action = self._action(
             "Object settings…", self.object_settings, "O"
         )
+        self.repair_action = self._action("Repair holes and faults", self.repair_selected, "R")
+        self.orient_action = self._action(
+            "Auto-orient: best side down", self.auto_orient_selected, "T"
+        )
+        self.spools_action = self._action("Filament spools", lambda: self.show_device("Spools"))
+        self.statistics_action = self._action(
+            "Print statistics", lambda: self.show_device("Statistics")
+        )
         self.escape_action = self._action("Cancel / deselect", self.escape, "Esc")
         self.view_action = self._action("Reset view", self.view.reset_camera, "0")
         self.top_action = self._action("Top view", self.view.top_view, "7")
@@ -120,7 +128,10 @@ class Chrome:
         self.recent_menu.setToolTipsVisible(True)
         file_menu.menu().insertMenu(self.open_project_action, self.recent_menu)
         bar.addWidget(file_menu)
-        bar.addWidget(self._menu("View ▾", [self.simple_action, self.light_action]))
+        bar.addWidget(self._menu("View ▾", [
+            self.simple_action, self.light_action, None,
+            self.spools_action, self.statistics_action,
+        ]))
         bar.addWidget(self._menu("Calibration ▾", [self.tower_action]))
         bar.addWidget(self._menu("Help ▾", [
             self.start_action, self.setup_action, self.shortcuts_action,
@@ -153,6 +164,8 @@ class Chrome:
             self._tool(self.flat_action, "Lay flat"),
             self._tool(self.paint_action, "Paint"),
             self._tool(self.cut_action, "Cut"),
+            self._tool(self.orient_action, "Auto-orient"),
+            self._tool(self.repair_action, "Repair"),
             self._tool(self.duplicate_action, "Duplicate"),
             self._tool(self.delete_action, "Delete"),
         ]

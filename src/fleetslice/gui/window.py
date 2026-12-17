@@ -7,6 +7,7 @@ from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QLayout,
     QMainWindow,
     QStackedWidget,
     QVBoxLayout,
@@ -22,6 +23,7 @@ from fleetslice.gui.dialogs import CutDialog, ObjectDialog
 from fleetslice.gui.document import Document
 from fleetslice.gui.files import Files
 from fleetslice.gui.jobs import DEVICE, PREPARE, PREVIEW, Jobs
+from fleetslice.gui.model_tools import ModelTools
 from fleetslice.gui.notices import NoticePanel
 from fleetslice.gui.objects import ObjectPanel
 from fleetslice.gui.paint_mode import PaintMode
@@ -33,7 +35,7 @@ from fleetslice.gui.widgets import scrolling
 from fleetslice.gui.workers import Workers
 
 
-class Window(Comfort, Chrome, Files, Jobs, QMainWindow):
+class Window(Comfort, Chrome, Files, Jobs, ModelTools, QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("fleetslice")
@@ -93,6 +95,7 @@ class Window(Comfort, Chrome, Files, Jobs, QMainWindow):
         self.paint_mode.message.connect(self.say)
         self.paint_mode.done.connect(lambda: self.set_painting(False))
         self.notices.apply_requested.connect(self.sidebar.apply)
+        self.notices.repair_requested.connect(self.repair_open_meshes)
         self.slicer.finished.connect(self.sliced)
         self.slicer.failed.connect(self.slice_failed)
 
@@ -104,6 +107,12 @@ class Window(Comfort, Chrome, Files, Jobs, QMainWindow):
         self.mark_saved()
         self.refresh_scene()
         self.update_actions()
+        # Or the first size is worked out before the style sheet has made the buttons smaller.
+        for widget in self.findChildren(QWidget):
+            widget.ensurePolished()
+        for layout in self.findChildren(QLayout):
+            layout.invalidate()
+        self.fit_to_width()
 
     # Engine and settings
 
@@ -250,6 +259,7 @@ class Window(Comfort, Chrome, Files, Jobs, QMainWindow):
         document = self.document
         preparing = self.tabs.checkedId() == PREPARE and not busy
         chosen = document.selected is not None
+        shaping = preparing and chosen and not self.view.painting and not self.working
         for action, enabled in (
             (self.add_action, not busy),
             (self.new_action, not busy and bool(document.plate.objects)),
@@ -267,6 +277,8 @@ class Window(Comfort, Chrome, Files, Jobs, QMainWindow):
             (self.paint_action, preparing and bool(document.plate.objects)
              and document.plate.bed.toolheads > 1),
             (self.cut_action, preparing and chosen and not self.view.painting),
+            (self.repair_action, shaping),
+            (self.orient_action, shaping),
             (self.settings_action, preparing and chosen and self.sidebar.ready()),
             # The tower rewrites G-code, which is only done for plain G-code printers.
             (self.tower_action, not busy and self.sidebar.ready() and self.executable is not None

@@ -12,6 +12,7 @@ _ICONS = {checks.ERROR: "✖", checks.WARNING: "▲", checks.INFO: "●"}
 
 class NoticePanel(QWidget):
     apply_requested = Signal(dict)  # process settings
+    repair_requested = Signal()  # the open-mesh warning
 
     def __init__(self) -> None:
         super().__init__()
@@ -45,6 +46,10 @@ class NoticePanel(QWidget):
                 changes = dict(notice.changes)
                 tip = ", ".join(f"{k} = {v}" for k, v in changes.items())
                 fix = button("Apply", lambda c=changes: self.apply_requested.emit(c), tip=tip)
+                row.addWidget(fix, 0, Qt.AlignmentFlag.AlignTop)
+            if notice.code == "not-watertight":
+                fix = button("Repair", self.repair_requested.emit,
+                             tip="Close holes and fix faults; Undo brings the old shape back")
                 row.addWidget(fix, 0, Qt.AlignmentFlag.AlignTop)
             self.rows.addWidget(line)
         self.setVisible(bool(notices))

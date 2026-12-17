@@ -37,6 +37,13 @@ whether the slicing programs were found. Nothing is searched for or contacted. O
   original model file. A mesh that is open where it is cut is refused. Painting inside a triangle
   that the cut goes through is lost, and you are told how much.
 
+- Repair (R, or the button beside the open-mesh warning): removes empty and duplicate faces, turns
+  faces outwards and closes holes, then lists what it did. Very large holes, flat sheets and edges
+  shared by more than two faces are left and reported. Undo brings the old shape back. A repaired
+  model is kept as a new file in your config folder, which saved projects refer to.
+- Auto-orient (T): turns the selected model for less support and more contact with the bed, and
+  says what changed. It is an estimate from the shape; bridges and strength are not considered.
+
 **Settings**
 
 - Process settings are in Quality, Strength, Speed, Support and Others tabs. Search finds any of
@@ -60,6 +67,8 @@ whether the slicing programs were found. Nothing is searched for or contacted. O
 - Colour by feature, toolhead or commanded speed; hide individual features or toolheads.
 - Layer range slider, or one layer at a time, with its height and estimated time.
 - Tool changes, grams per toolhead, and cost from prices you enter.
+- Print files that ask for a picture get one, shown by printers that support it. It uses each
+  object's toolhead colour, not painting. If it cannot be added you are told; the file still prints.
 
 **Device**
 
@@ -72,6 +81,16 @@ whether the slicing programs were found. Nothing is searched for or contacted. O
 - Watch a folder and upload new G-code from it until you stop.
 - Nothing is contacted by opening the window or the tab. A printer is contacted when you press a
   button for it, and repeatedly only after you start monitoring, the dispatcher or a folder watch.
+
+**Spools and statistics** (tabs on the Device page, also in the View menu)
+
+- Add a spool with its material, weight and price, and say which printer and toolhead it is in.
+  Finished queued prints take their estimated filament off; failed ones take nothing off.
+- With "Hold queued prints a spool cannot finish" on (the default), the queue does not send a job
+  to, or start it on, a printer whose loaded spool has too little, and says why. Toolheads without
+  a spool are not checked.
+- Statistics count the prints the queue has finished: outcomes, hours, grams and estimated cost.
+  Prints started any other way are not counted.
 
 **Print queue**
 
@@ -124,7 +143,7 @@ Choosing one of these printers changes what the window offers:
   are hidden; colours saved on objects are ignored for these printers, not removed.
 - No temperature tower.
 - The sliced file is `name.gcode.3mf`, which **Export G-code** saves and the printer takes. It
-  holds one plate, `Metadata/plate_1.gcode`. It has no thumbnail when the engine cannot draw one.
+  holds one plate, `Metadata/plate_1.gcode`.
 
 ## Bambu Lab printers (A1 mini, P1S, P2S)
 
@@ -188,7 +207,8 @@ most; starting, pausing and cancelling are refused.
 - The overhang and adhesion warnings are simple geometric rules and can be wrong both ways.
 - Only the listed settings can be edited. Each was checked to change the G-code of Snapmaker
   Orca 2.4.2 for the U1 0.4 mm profile, not to print well. There is no painting of where support
-  or seams go, adaptive layer height, vase mode, mesh repair or cut connectors. Do those in Orca.
+  or seams go, adaptive layer height, vase mode or cut connectors. Do those in Orca. Mesh repair
+  only fixes simple faults.
 - A setting may need another one before it does anything (ironing speed needs ironing turned on).
   The engine does not check every combination the way Orca's own window does.
 - Cutting a very detailed model pauses the window while it works.

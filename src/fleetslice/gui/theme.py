@@ -59,6 +59,7 @@ QLabel, QCheckBox {{ background: transparent; }}
 QToolTip {{ background: {c['bar']}; color: {c['text']}; border: 1px solid {c['hover']}; }}
 #topbar, #topbar QLabel {{ background: {c['bar']}; }}
 #viewbar, #viewbar QLabel {{ background: {c['subbar']}; }}
+#viewbar QPushButton {{ padding: 5px 7px; }}
 #section {{ background: {c['section']}; font-weight: 600; padding: 6px 10px; border-radius: 4px; }}
 #hint {{ color: {c['hint']}; }}
 #empty {{ background: {c['panel']}; border: 2px dashed {c['scroll']}; border-radius: 10px; }}

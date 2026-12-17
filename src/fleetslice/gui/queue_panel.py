@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fleetslice import fleet, print_queue
+from fleetslice import fleet, inventory, print_queue
 from fleetslice.gui import theme, waiting
 from fleetslice.gui.printer_dialog import parse_nozzles
 from fleetslice.gui.slicing import Result
@@ -107,6 +107,7 @@ class QueuePanel(QWidget):
         super().__init__()
         self.workers = Workers(self)
         self.state = print_queue.State()
+        self.usage = inventory.Usage()  # spools and print records, read with the queue
         self.snapshots: Mapping[str, fleet.Snapshot] = {}
         self.dispatching = False
         self.result: Result | None = None
@@ -182,8 +183,20 @@ class QueuePanel(QWidget):
             return
         self._reading = True
 
-        def done(state: print_queue.State) -> None:
+        def read() -> tuple:
+            queue = print_queue.PrintQueue()
+            state = queue.read()
+            try:
+                return state, queue.inventory.load(), ""
+            except (OSError, ValueError, print_queue.QueueError) as error:
+                return state, None, f"Cannot read the spools: {error}"
+
+        def done(found: tuple) -> None:
+            state, usage, problem = found
             self.state = state
+            self.usage = usage or self.usage
+            if problem:
+                self.note.emit(problem)
             self._finished_reading()
             self._show()
             self.refreshed.emit(state)
@@ -192,7 +205,7 @@ class QueuePanel(QWidget):
             self._finished_reading()
             self.note.emit(f"Cannot read the queue: {error}")
 
-        self.workers.run(lambda: print_queue.PrintQueue().read(), done, failed)
+        self.workers.run(read, done, failed)
 
     def _finished_reading(self) -> None:
         self._reading = False
@@ -235,7 +248,7 @@ class QueuePanel(QWidget):
             (job.id,
              f"{job.name}\n{job.done}/{job.copies} done · priority {job.priority} · "
              + ", ".join(f"T{t.index + 1} {t.material}" for t in job.tools) + "\n"
-             + waiting.reason(job, state, self.snapshots, self.dispatching))
+             + waiting.reason(job, state, self.snapshots, self.dispatching, self.usage))
             for job in state.ordered()
         ])
         self._fill(self.history, [

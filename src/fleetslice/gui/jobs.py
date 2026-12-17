@@ -25,6 +25,10 @@ class Jobs:
             self.show_tab(PREPARE)
         self.update_actions()
 
+    def show_device(self, tab: str) -> None:
+        self.show_tab(DEVICE)
+        self.device.show_panel(tab)
+
     def slice_or_cancel(self) -> None:
         if self.slicer.busy:
             self.slicer.cancel()
@@ -72,7 +76,7 @@ class Jobs:
     def sliced(self, result: Result) -> None:
         self.set_result(result)
         self.say("Sliced. Check the preview, then Export G-code, or open Device to send "
-                 "it to a printer.")
+                 "it to a printer." + (f" {result.warning}" if result.warning else ""))
         self.show_tab(PREVIEW)
 
     def say_error(self, message: str) -> None:

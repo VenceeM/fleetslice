@@ -32,6 +32,8 @@ from fleetslice.gui.printer_card import PrinterCard
 from fleetslice.gui.printer_dialog import PrinterDialog
 from fleetslice.gui.queue_panel import QueuePanel
 from fleetslice.gui.slicing import Result
+from fleetslice.gui.spools import SpoolPanel
+from fleetslice.gui.statistics import StatisticsPanel
 from fleetslice.gui.widgets import button, combo, heading, hint, scrolling
 from fleetslice.gui.workers import Workers
 
@@ -122,6 +124,12 @@ class DevicePage(QWidget):
         self.tabs.setDocumentMode(True)
         self.queue = QueuePanel()
         self.tabs.addTab(scrolling(self.queue), "Queue")
+        self.spools = SpoolPanel(lambda: list(self.printers()))
+        self.statistics = StatisticsPanel()
+        self._panels = {"Spools": scrolling(self.spools),
+                        "Statistics": scrolling(self.statistics)}
+        for title, panel in self._panels.items():
+            self.tabs.addTab(panel, title)
         self.tabs.addTab(self._watch_tab(), "Folder watch")
         self.log = QListWidget()
         self.log.setWordWrap(True)
@@ -133,6 +141,9 @@ class DevicePage(QWidget):
 
         self.queue.note.connect(self.note)
         self.queue.refreshed.connect(lambda _: self._show())
+        self.queue.refreshed.connect(lambda _: self._show_usage())
+        self.spools.changed.connect(self.queue.reload)
+        self.spools.note.connect(self.note)
         self.monitor.snapshots.connect(self._seen)
         self.monitor.event.connect(self.note)
         self.monitor.queue_changed.connect(self.queue.reload)
@@ -144,6 +155,13 @@ class DevicePage(QWidget):
         self.disk_timer.timeout.connect(self.queue.reload)
         self.reload()
         self._state_changed()
+
+    def show_panel(self, title: str) -> None:
+        self.tabs.setCurrentWidget(self._panels[title])
+
+    def _show_usage(self) -> None:
+        self.spools.show_usage(self.queue.usage)
+        self.statistics.show_records(self.queue.usage.records)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
