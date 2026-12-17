@@ -31,7 +31,7 @@ def gather(
         plate.tower_area(process)
     except ValueError as error:
         notices.append(checks.Notice(checks.ERROR, LAYOUT, str(error)))
-    heads = scene.used_toolheads(plate.objects, process)
+    heads = plate.used_toolheads(process)
     notices += checks.check(None, bed, process, [filament(head) for head in heads], plate_type)
 
     settings = tuple(

@@ -1,4 +1,4 @@
-"""Check a built package: its own engine slices, and its window starts and slices.
+"""Check a built package: its own engines slice, and its window starts and slices.
 
 `python smoke.py <fleetslice-gui program or AppImage>` starts the package with --smoke-test,
 which runs `run` below inside it. Nothing here contacts a printer.
@@ -41,6 +41,16 @@ def check_gcode(path: Path) -> None:
         raise RuntimeError(f"{path.name} has hardly any moves")
 
 
+def check_package(path: Path) -> None:
+    from fleetslice import package
+
+    inside = path.with_name("inside.gcode")
+    package.extract_gcode(path, inside)
+    check_gcode(inside)
+    if not str(package.printer_model(path)).startswith("Bambu Lab"):
+        raise RuntimeError(f"{path.name} was not sliced for a Bambu Lab printer")
+
+
 def run(report: Path) -> int:
     """Runs inside the package. Writes what happened to report, as a window has no console."""
     lines: list[str] = []
@@ -68,6 +78,19 @@ def run(report: Path) -> int:
                 raise RuntimeError(f"command-line slice: {result.error}")
             check_gcode(result.outputs[0])
             say("command-line slice: ok")
+
+            bambu = engine.find_bambu_executable()
+            say(f"Bambu Lab engine: {bambu}")
+            if not (bambu and bambu.resolve().is_relative_to(Path(sys.executable).resolve()
+                                                             .parents[1])):
+                raise RuntimeError("the bundled OrcaSlicer was not found")
+            for printer in engine.BAMBU_MODELS:
+                settings = automation.SliceSettings(machine=f"{printer} 0.4 nozzle")
+                [result] = automation.slice_models([model], Path(folder) / printer, settings)
+                if result.error:
+                    raise RuntimeError(f"{printer}: {result.error}")
+                check_package(result.outputs[0])
+                say(f"{printer}: ok")
 
             application = QApplication([sys.argv[0]])
             application.setStyle("Fusion")
@@ -101,6 +124,7 @@ def main() -> int:
         report = Path(folder) / "report.txt"
         environment = dict(os.environ)
         environment.pop("FLEETSLICE_ORCA", None)
+        environment.pop("FLEETSLICE_BAMBU_ORCA", None)
         # CI runners and containers often cannot mount an AppImage.
         environment["APPIMAGE_EXTRACT_AND_RUN"] = "1"
         # Settings and printers of whoever runs this must not be touched.

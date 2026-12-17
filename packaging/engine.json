@@ -16,6 +16,24 @@
       "sha256": "a688de4c12daa38c53f3d9715853c5a4cf9b686db93a984fc877855f895cfe25"
     }
   },
+  "bambu": {
+    "version": "2.4.2",
+    "base_url": "https://github.com/OrcaSlicer/OrcaSlicer/releases/download/v2.4.2/",
+    "assets": {
+      "linux": {
+        "name": "OrcaSlicer_Linux_AppImage_Ubuntu2404_V2.4.2.AppImage",
+        "sha256": "d12fb8c8eac1aecd2dfb6377acd48f994f8fa439ed5292fa532dd82880f029fd"
+      },
+      "macos": {
+        "name": "OrcaSlicer_Mac_universal_V2.4.2.dmg",
+        "sha256": "e15e7bb1b66214ec6e96b169b388004179c4f5f705effcdaf8c80d4992ee0366"
+      },
+      "windows": {
+        "name": "OrcaSlicer_Windows_V2.4.2_x64_portable.zip",
+        "sha256": "feba3009dfb9d268779cca5758a1a5bc3b7d0722bf8fa48d5c57340de975d6be"
+      }
+    }
+  },
   "appimagetool": {
     "url": "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage",
     "sha256": "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"

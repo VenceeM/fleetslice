@@ -95,6 +95,15 @@ class Viewport(gl.GLViewWidget):
         self._bed_items.append(
             gl.GLLinePlotItem(pos=front, color=rgba(theme.ACCENT), width=3, mode="lines")
         )
+        for area in bed.excluded:  # nothing may be printed here
+            corners = area.corners()
+            self._bed_items.append(gl.GLMeshItem(
+                vertexes=np.column_stack([corners, np.full(4, -0.2)]).astype(np.float32),
+                faces=np.array([(0, 1, 2), (0, 2, 3)]),
+                color=rgba(theme.ACCENT, 0.35),
+                smooth=False,
+                glOptions="translucent",
+            ))
         for item in self._bed_items:
             self.addItem(item)
         self.reset_camera()

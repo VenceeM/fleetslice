@@ -2,8 +2,9 @@
 
     uv run python packaging/build.py [--version 1.2.3] [--work DIR]
 
-Downloads Snapmaker Orca (pinned in engine.json), freezes Fleetslice with PyInstaller, puts
-both together with the licences, and leaves the installer in <work>/out. The finished package
+Downloads Snapmaker Orca, and OrcaSlicer for Bambu Lab printers (both pinned in engine.json),
+freezes Fleetslice with PyInstaller, puts them together with the licences, and leaves the
+installer in <work>/out. The finished package
 folder to smoke-test is printed last.
 """
 
@@ -27,6 +28,11 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 PINS = json.loads((HERE / "engine.json").read_text(encoding="utf-8"))
 SYSTEM = {"linux": "linux", "darwin": "macos", "win32": "windows"}[sys.platform]
+# Folder in the package, its pins and the program's name on Windows and Linux.
+ENGINES = (
+    ("engine", PINS, "snapmaker-orca"),
+    ("engine-bambu", PINS["bambu"], "orca-slicer"),
+)
 # Linux libraries every desktop has and that must match its graphics drivers and C library.
 # Follows https://github.com/AppImageCommunity/pkg2appimage/blob/master/excludelist
 HOST_LIBRARIES = (
@@ -61,19 +67,19 @@ def fetch(url: str, sha256: str, target: Path) -> Path:
     return target
 
 
-def fetch_engine(cache: Path) -> Path:
-    asset = PINS["assets"][SYSTEM]
-    return fetch(PINS["base_url"] + asset["name"], asset["sha256"], cache / asset["name"])
+def fetch_engine(cache: Path, pins: dict) -> Path:
+    asset = pins["assets"][SYSTEM]
+    return fetch(pins["base_url"] + asset["name"], asset["sha256"], cache / asset["name"])
 
 
 # Engine
 
 
-def unpack_engine(archive: Path, target: Path, scratch: Path) -> None:
+def unpack_engine(archive: Path, target: Path, scratch: Path, name: str) -> None:
     if SYSTEM == "windows":
         with zipfile.ZipFile(archive) as packed:
             packed.extractall(scratch)
-        [program] = scratch.rglob("snapmaker-orca.exe")
+        [program] = scratch.rglob(f"{name}.exe")
         shutil.move(program.parent, target)
     elif SYSTEM == "macos":
         mount = scratch / "mount"
@@ -94,7 +100,7 @@ def unpack_engine(archive: Path, target: Path, scratch: Path) -> None:
         for folder in target.rglob("*"):
             if folder.is_dir() and not folder.is_symlink():
                 folder.chmod(0o755)
-        bundle_libraries(target)
+        bundle_libraries(target, name)
 
 
 def linked_libraries(program: Path, search: Path | str) -> dict[str, Path]:
@@ -114,14 +120,20 @@ def linked_libraries(program: Path, search: Path | str) -> dict[str, Path]:
     return found
 
 
-def bundle_libraries(engine: Path) -> None:
+def engine_search(engine: Path) -> str:
+    """Where an engine looks for its own libraries."""
+    return f"{engine}/bin:{engine}/lib:{engine}/lib/orca-runtime"
+
+
+def bundle_libraries(engine: Path, name: str) -> None:
     """Orca's AppImage expects GTK, WebKit and more from the system; ship them instead."""
     libraries = engine / "lib"
-    libraries.mkdir()
-    for name, path in linked_libraries(engine / "bin/snapmaker-orca", engine / "bin").items():
-        if path.is_relative_to(engine) or name.startswith(HOST_LIBRARIES):
+    search = engine_search(engine)  # before the libraries are copied in
+    libraries.mkdir(exist_ok=True)
+    for library, path in linked_libraries(engine / "bin" / name, search).items():
+        if path.is_relative_to(engine) or library.startswith(HOST_LIBRARIES):
             continue
-        shutil.copy2(path.resolve(), libraries / name)
+        shutil.copy2(path.resolve(), libraries / library)
     (engine / "AppRun").rename(engine / "AppRun.orca")
     shutil.copy(HERE / "linux/engine-AppRun", engine / "AppRun")
     (engine / "AppRun").chmod(0o755)
@@ -129,9 +141,14 @@ def bundle_libraries(engine: Path) -> None:
 
 def check_self_contained(app: Path) -> None:
     """Fail if anything needs a library that is neither packaged nor on every desktop."""
-    engine, inside = app / "engine", app / "_internal"
+    inside = app / "_internal"
+    engines = [(app / folder, name) for folder, _, name in ENGINES]
     groups = (
-        (f"{engine}/bin:{engine}/lib", [engine / "bin/snapmaker-orca", *engine.glob("lib/*")]),
+        *(
+            (engine_search(engine),
+             [engine / "bin" / name, *(f for f in engine.glob("lib/**/*") if f.is_file())])
+            for engine, name in engines
+        ),
         (f"{inside}:{inside}/PySide6:{inside}/shiboken6:{inside}/PySide6/Qt/lib",
          [app / "fleetslice-gui", *inside.rglob("*.so*")]),
     )  # fmt: skip
@@ -221,6 +238,7 @@ def write_licences(folder: Path, system_libraries: list[str], version: str) -> N
                 shutil.copyfile(file.locate(), folder / "python-packages" / flat)
 
     orca, qt = PINS["version"], versions["PySide6_Essentials"]
+    bambu = PINS["bambu"]["version"]
     python = platform.python_version()
     lines = [
         f"Fleetslice {version}: what is in this package",
@@ -236,6 +254,14 @@ def write_licences(folder: Path, system_libraries: list[str], version: str) -> N
         f"  Source archive: https://github.com/Snapmaker/OrcaSlicer/archive/refs/tags/v{orca}.tar.gz",
         f"  Commit: {PINS['commit']}",
         f"  Official release: https://github.com/Snapmaker/OrcaSlicer/releases/tag/v{orca}",
+        "",
+        f"OrcaSlicer {bambu}, used for Bambu Lab printers: GNU AGPL 3.0 (AGPL-3.0.txt)",
+        "  An unmodified official build, run by Fleetslice as a separate program.",
+        "  On Linux, system libraries and a start script are added beside it.",
+        f"  Source: https://github.com/OrcaSlicer/OrcaSlicer/tree/v{bambu}",
+        "  Source archive: "
+        f"https://github.com/OrcaSlicer/OrcaSlicer/archive/refs/tags/v{bambu}.tar.gz",
+        f"  Official release: https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/v{bambu}",
         "",
         f"Qt {qt}, PySide6 and Shiboken {qt}: GNU LGPL 3.0 (LGPL-3.0.txt, GPL-3.0.txt)",
         "  Shipped as separate library files, which you may replace with your own builds.",
@@ -352,20 +378,24 @@ def main() -> None:
     machine = {"amd64": "x64" if SYSTEM == "windows" else "x86_64"}.get(machine, machine)
     name = f"Fleetslice-{options.version}-{SYSTEM}-{machine}"
 
-    archive = fetch_engine(cache)
+    archives = [(folder, fetch_engine(cache, pins), name) for folder, pins, name in ENGINES]
     icon = make_icon(work)
     app = freeze(work, options.version, icon)
     inside = app / "Contents/Resources" if SYSTEM == "macos" else app
-    scratch = work / "unpack"
-    scratch.mkdir()
-    unpack_engine(archive, inside / "engine", scratch)
-    shutil.rmtree(scratch)
+    for folder, archive, program_name in archives:
+        scratch = work / "unpack"
+        scratch.mkdir()
+        unpack_engine(archive, inside / folder, scratch, program_name)
+        shutil.rmtree(scratch)
     if SYSTEM == "linux":
         check_self_contained(app)
 
     system_libraries = []
     if SYSTEM == "linux":
-        system_libraries = [p.name for p in (app / "engine/lib").iterdir()]
+        system_libraries = sorted(
+            {p.name for folder, _, _ in ENGINES for p in (app / folder / "lib").iterdir()
+             if p.is_file()}
+        )
         system_libraries += [p.name for p in (app / "_internal").glob("*.so*")]
     write_licences(inside / "licenses", system_libraries, options.version)
 

@@ -50,8 +50,8 @@ The full reference. For a quick start, see the [README](../README.md).
 
 **Device**
 
-- Save Moonraker (including the U1), OctoPrint or PrusaLink printers, each with its model, nozzle
-  size and loaded filament. Saving a new or changed connection needs the printer to answer.
+- Save Moonraker (including the U1), OctoPrint, PrusaLink or Bambu Lab printers, each with its
+  model, nozzle size and loaded filament. Saving a new or changed connection needs the printer to answer.
 - A card per printer: state, progress, time left, temperatures, filament per toolhead, a camera
   picture on request, pause, resume and cancel.
 - Upload the sliced G-code after a confirmation. **Uploading never starts a print.** An existing
@@ -94,6 +94,57 @@ Press F1 in the window for the keyboard and mouse controls.
 
 Defaults are the U1 with 0.4 mm nozzles: 0.20mm Standard, Generic PLA, Textured PEI Plate.
 
+## Slicing for Bambu Lab printers
+
+The A1 mini, P1S and P2S (0.2, 0.4, 0.6 and 0.8 mm nozzles) are sliced with
+[OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/v2.4.2) 2.4.2, because
+Snapmaker Orca has no P2S profile and cannot slice for the A1 mini. The installers include it.
+From source, install it, or point `FLEETSLICE_BAMBU_ORCA` at its program; with the Linux AppImage,
+unpack it in `~/.local/share/fleetslice/engine-bambu` as for Snapmaker Orca. It also needs
+`libopengl0` and `libglu1-mesa`. OrcaSlicer 2.5 is not supported yet.
+
+Choosing one of these printers changes what the window offers:
+
+- Its own bed size, plates, process and filament profiles. On the P1S the front left corner is
+  kept clear.
+- **One filament per print.** Painting, toolhead choices, support toolheads and the prime tower
+  are hidden; colours saved on objects are ignored for these printers, not removed.
+- No temperature tower.
+- The sliced file is `name.gcode.3mf`, which **Export G-code** saves and the printer takes. It
+  holds one plate, `Metadata/plate_1.gcode`. It has no thumbnail when the engine cannot draw one.
+
+## Bambu Lab printers (A1 mini, P1S, P2S)
+
+On the printer:
+
+1. Turn on **LAN Only** mode, then **Developer Mode** inside the same network settings.
+2. Note the IP address, the access code shown there, and the serial number.
+3. Insert the memory card (A1 mini, P1S) or USB drive (P2S). For the A1 mini and P1S camera,
+   turn on LAN Only Liveview if your firmware has that switch.
+
+Then choose **Add printer…**, kind `bambu`, or:
+
+    uv run fleetslice add a1 192.168.1.60 --kind bambu --serial SERIAL --model "Bambu Lab A1 mini"
+
+**What this changes on the printer.** LAN Only disconnects it from Bambu's cloud: Bambu Handy and
+remote access stop working. Developer Mode lets any program on your network that has the access
+code control the printer, without Bambu's authorization check. Use it only on a network you
+trust, and turn both off to go back. Without Developer Mode, expect the status to be readable at
+most; starting, pausing and cancelling are refused.
+
+- Files must be `.gcode.3mf` with one plate, sliced for that model.
+- **Toolhead 1 to 4 are AMS slots 1 to 4** (more for more AMS units); without an AMS, toolhead 1
+  is the external spool. Filament 1 of a file prints from slot 1, and so on. With an AMS
+  attached the external spool is not used. Fleetslice slices one filament for these printers, so
+  its own slices print from slot 1: load the material there.
+- The connection is encrypted, and the printer's certificate is remembered when you add it. If it
+  later differs (another printer at that address, or perhaps after a firmware update), nothing is
+  sent; check, then add the printer again or re-type the access code under "Edit…".
+- A failed print that still shows an error is not idle. Clear the message on the printer.
+- The P2S camera (a video stream) is not supported.
+- Starting turns on bed levelling and flow and vibration calibration; timelapse is off.
+- **None of this has been tried on a Bambu Lab printer.** Watch the first start.
+
 ## Limits and what has not been checked
 
 - **No G-code from this program has been printed.** Check the preview and watch the first layer.
@@ -113,9 +164,11 @@ Defaults are the U1 with 0.4 mm nozzles: 0.20mm Standard, Generic PLA, Textured 
   dispatcher can run at a time. Closing the window stops it.
 - Painted G-code was checked by reading it, not printed. On meshes of a few hundred thousand
   triangles brush strokes lag, and a fast stroke can leave gaps.
-- Only tried on Linux (Wayland) with Snapmaker Orca 2.4.2 and the U1 0.4 mm profiles. Windows
+- Only tried on Linux (Wayland), with Snapmaker Orca 2.4.2 for the U1 0.4 mm profiles and
+  OrcaSlicer 2.4.2 for the three Bambu Lab printers. For those, each nozzle size was sliced with
+  its default profiles and the G-code checked against them; none of it was printed. Windows
   and macOS run the automated tests in CI only; the window and engine lookup are untested there.
-  Other printers and nozzle sizes offered in the list are untested.
+  Other Snapmaker printers and U1 nozzle sizes offered in the list are untested.
 - Print time, filament weight and cost are estimates. Layer times ignore acceleration and heating
   waits. Cost assumes the average power draw you enter.
 - The prime tower area is an estimate of where the engine will build it.
@@ -148,8 +201,9 @@ Defaults are the U1 with 0.4 mm nozzles: 0.20mm Standard, Generic PLA, Textured 
     uv run fleetslice queue list
     uv run fleetslice dispatch
 
-`add` also takes `--kind octoprint` or `--kind prusalink`. Secrets are asked for, or read from
-`FLEETSLICE_API_KEY` or `FLEETSLICE_PASSWORD`, never taken as arguments. They are stored in
+`add` also takes `--kind octoprint`, `--kind prusalink` or `--kind bambu`. Secrets are asked for,
+or read from `FLEETSLICE_API_KEY`, `FLEETSLICE_PASSWORD` or `FLEETSLICE_ACCESS_CODE`, never
+taken as arguments. They are stored in
 your user config folder, readable only by you on Linux and macOS. Traffic to printers is plain
 HTTP unless you give an `https://` address, so keep printers off the internet.
 

@@ -27,7 +27,7 @@ from pathlib import Path
 
 import httpx
 
-from fleetslice import automation, config, fleet
+from fleetslice import automation, config, fleet, package
 from fleetslice.connectors import IDLE_STATES, Filament, NotSent, PrinterError, PrintStarted
 
 ACTIVE_STATES = ("uploading", "staged", "starting", "printing", "attention")
@@ -106,6 +106,21 @@ class Requirements:
     tools: tuple[Tool, ...] = ()  # only the toolheads that extrude
 
 
+@contextlib.contextmanager
+def plain_gcode(path: Path) -> Iterator[Path]:
+    """The G-code of a file, unpacked from a .gcode.3mf if need be."""
+    if not package.is_package(path):
+        yield path
+        return
+    with tempfile.TemporaryDirectory(prefix="fleetslice-read-") as folder:
+        inside = Path(folder) / "plate.gcode"
+        try:
+            package.extract_gcode(path, inside)
+        except package.PackageError as error:
+            raise QueueError(str(error)) from error
+        yield inside
+
+
 def read_requirements(path: Path) -> Requirements:
     """Read the settings Orca (and PrusaSlicer) write into the start and end of G-code."""
     with path.open("rb") as file:
@@ -160,7 +175,9 @@ def _completed(
     materials: Mapping[int, str],
 ) -> Requirements:
     """What the file needs, with its gaps filled in by the user."""
-    needs = read_requirements(path)
+    with plain_gcode(path) as gcode:
+        needs = read_requirements(gcode)
+        selected = selected_tools(gcode)
     if nozzle is not None and not 0 < nozzle < 10:
         raise QueueError("the nozzle size is in mm, such as 0.4")
 
@@ -176,7 +193,7 @@ def _completed(
         if index in known and known[index].material.casefold() != material.casefold():
             refuse(f"toolhead {index + 1} material", known[index].material)
         known.setdefault(index, Tool(index, material))
-    unknown = sorted(selected_tools(path) - set(known))
+    unknown = sorted(selected - set(known))
     if known and unknown:
         heads = ", ".join(str(index + 1) for index in unknown)
         raise QueueError(f"{name} does not say which material toolhead {heads} needs; give it")
@@ -286,8 +303,9 @@ class PrintQueue:
         self.path = self.folder / "queue.json"
         self.files = self.folder / "files"
 
-    def file_of(self, job_id: str) -> Path:
-        return self.files / f"{job_id}.gcode"
+    def file_of(self, job_id: str, name: str = "") -> Path:
+        suffix = package.SUFFIX if name.lower().endswith(package.SUFFIX) else ".gcode"
+        return self.files / f"{job_id}{suffix}"
 
     @contextlib.contextmanager
     def edit(self) -> Iterator[State]:
@@ -353,11 +371,11 @@ class PrintQueue:
         """
         if copies < 1:
             raise QueueError("copies must be at least 1")
-        if source.suffix.lower() not in automation.GCODE_SUFFIXES:
+        if not source.name.lower().endswith(automation.PRINTABLE_SUFFIXES):
             raise QueueError(f"{source.name} is not a G-code file")
         job_id = uuid.uuid4().hex[:8]
         self.files.mkdir(parents=True, exist_ok=True)
-        stored = self.file_of(job_id)
+        stored = self.file_of(job_id, source.name)
         try:
             shutil.copyfile(source, stored)
             needs = _completed(source.name, stored, model, nozzle, materials or {})
@@ -388,7 +406,7 @@ class PrintQueue:
             for run in runs:
                 finish(state, run, "cancelled", "job removed")
             state.jobs.pop(job_id, None)
-        self.file_of(job_id).unlink(missing_ok=True)
+        self.file_of(job_id, job.name).unlink(missing_ok=True)
 
     def retry(self, job_id: str) -> None:
         """Let a held job be dispatched again."""
@@ -476,6 +494,9 @@ def incompatibility(job: Job, snapshot: fleet.Snapshot) -> str | None:
     printer = snapshot.printer
     if not printer.model or printer.model.casefold() != job.model.casefold():
         return f"needs a {job.model}"
+    packaged = job.name.lower().endswith(package.SUFFIX)
+    if packaged != (printer.kind == "bambu"):
+        return f"needs a {'Bambu Lab' if packaged else 'G-code'} printer"
     for tool in job.tools:
         head = tool.index
         nozzles = printer.nozzles
@@ -496,8 +517,12 @@ def incompatibility(job: Job, snapshot: fleet.Snapshot) -> str | None:
 def _remote_name(job: Job, run_id: str) -> str:
     """Unique per attempt, so nothing is overwritten and the print can be recognised."""
     path = Path(job.name)
-    stem = re.sub(r"[^A-Za-z0-9_-]", "_", path.stem)[:60] or "print"
-    return f"{stem}-{run_id}{path.suffix.lower()}"
+    suffix = path.suffix.lower()
+    stem = path.stem
+    if job.name.lower().endswith(package.SUFFIX):
+        suffix, stem = package.SUFFIX, job.name[: -len(package.SUFFIX)]
+    stem = re.sub(r"[^A-Za-z0-9_-]", "_", stem)[:60] or "print"
+    return f"{stem}-{run_id}{suffix}"
 
 
 class Dispatcher:
@@ -688,7 +713,7 @@ class Dispatcher:
             try:
                 with tempfile.TemporaryDirectory(prefix="fleetslice-queue-") as folder:
                     copy = Path(folder) / run.remote
-                    shutil.copyfile(self.queue.file_of(run.job_id), copy)
+                    shutil.copyfile(self.queue.file_of(run.job_id, run.job_name), copy)
                     sent = self.connect(printer).upload(copy, overwrite=False)
             except PrintStarted as error:
                 started, problem = True, str(error)

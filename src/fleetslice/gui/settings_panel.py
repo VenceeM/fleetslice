@@ -177,6 +177,7 @@ class SettingsPanel(QWidget):
         self.stated: set[str] = set()  # keys the profile itself gives a value
         self._overrides: dict[str, str] = {}
         self.pinned: set[str] = set()  # kept even when equal to the preset's value
+        self.unused: frozenset[str] = frozenset()  # settings that do not apply to the printer
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(4)
@@ -283,6 +284,10 @@ class SettingsPanel(QWidget):
             row.limit(*limits(row.setting))
         self._show()
 
+    def set_unused(self, keys: frozenset[str]) -> None:
+        self.unused = keys
+        self._filter()
+
     def set_available(self, key: str, available: bool, why: str = "") -> None:
         row = self.rows[key]
         row.available = available
@@ -337,6 +342,7 @@ class SettingsPanel(QWidget):
                 visible = here and (
                     not s.advanced or self.advanced.isChecked() or key in self._overrides
                 )
+            visible = visible and key not in self.unused
             row.setVisible(visible)
             if visible:
                 shown.add((s.tab, s.group))

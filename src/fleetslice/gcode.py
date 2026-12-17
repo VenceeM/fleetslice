@@ -12,6 +12,15 @@ _DURATION = re.compile(r"(\d+)\s*([dhms])")
 _SECONDS = {"d": 86400, "h": 3600, "m": 60, "s": 1}
 _TIME = "; estimated printing time (normal mode) = "
 _GRAMS = "; filament used [g] = "
+_BAMBU_TIME = "total estimated time: "
+_MAX_TOOL = 15  # Bambu Lab G-code also sends T255, T1000 and the like, which are not filaments
+# For Bambu Lab printers the engine words these comments differently.
+_BAMBU_COMMENTS = {
+    "; CHANGE_LAYER": ";LAYER_CHANGE",
+    "; FEATURE: ": ";TYPE:",
+    "; Z_HEIGHT: ": ";Z:",
+    "; LAYER_HEIGHT: ": ";HEIGHT:",
+}
 
 
 def _empty(dtype) -> np.ndarray:
@@ -98,6 +107,14 @@ def parse(text: str) -> Toolpaths:
             continue
         head = line[0]
         if head == ";":
+            if line.startswith("; "):
+                for theirs, ours in _BAMBU_COMMENTS.items():
+                    if line.startswith(theirs):
+                        line = ours + line[len(theirs) :]
+                        break
+                else:
+                    if _BAMBU_TIME in line and time is None:
+                        time = line.split(_BAMBU_TIME)[1].split(";")[0].strip()
             if line.startswith(";TYPE:"):
                 kind = line[6:].strip()
             elif line.startswith(";LAYER_CHANGE"):
@@ -118,13 +135,13 @@ def parse(text: str) -> Toolpaths:
             continue
         if head == "T":
             number = line[1:].split(";")[0].strip()
-            if number.isdigit() and int(number) != tool:
+            if number.isdigit() and int(number) <= _MAX_TOOL and int(number) != tool:
                 tool = int(number)
                 changes += started
             continue
         if head != "G":
             continue
-        words = line.split()
+        words = line.partition(";")[0].split()  # a comment may follow with no space
         command = words[0]
         if command == "G90" or command == "G91":
             relative = command == "G91"
@@ -154,8 +171,6 @@ def parse(text: str) -> Toolpaths:
             elif letter == "J":
                 j = float(word[1:])
                 moved = True
-            elif letter == ";":
-                break
         length = 0.0
         if moved:
             if command == "G2" or command == "G3":

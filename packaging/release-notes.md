@@ -2,8 +2,8 @@
 printer. Printer features were tested only against simulated printers. Check every preview, and
 stay with your printer for the first prints.
 
-Each download includes Fleetslice, Python, Qt and Snapmaker Orca 2.4.2 with its printer profiles.
-There is nothing else to install.
+Each download includes Fleetslice, Python, Qt, Snapmaker Orca 2.4.2 and, for Bambu Lab printers,
+OrcaSlicer 2.4.2, with their printer profiles. There is nothing else to install.
 
 | System | Download |
 |---|---|
@@ -26,7 +26,8 @@ from this page and its checksum matches `SHA256SUMS.txt`.
   the app is damaged, or slicing fails to start, run this in Terminal:
   `xattr -dr com.apple.quarantine /Applications/Fleetslice.app`
 - **Linux:** `chmod +x Fleetslice-*.AppImage`, then run it. If it says it cannot mount the
-  AppImage, run it with `--appimage-extract-and-run`.
+  AppImage, run it with `--appimage-extract-and-run`. Slicing for Bambu Lab printers also needs
+  the system's `libOpenGL.so.0` (on Ubuntu: `sudo apt install libopengl0`).
 
 Check a download with `sha256sum <file>` (Linux), `shasum -a 256 <file>` (macOS) or
 `certutil -hashfile <file> SHA256` (Windows).
@@ -39,6 +40,9 @@ on Windows, and `Fleetslice.app/Contents/MacOS/fleetslice` on macOS.
 Snapmaker Orca is an unmodified official build under AGPL-3.0; its source is at
 <https://github.com/Snapmaker/OrcaSlicer/tree/v2.4.2>
 ([archive](https://github.com/Snapmaker/OrcaSlicer/archive/refs/tags/v2.4.2.tar.gz)).
+OrcaSlicer is an unmodified official build under AGPL-3.0; its source is at
+<https://github.com/OrcaSlicer/OrcaSlicer/tree/v2.4.2>
+([archive](https://github.com/OrcaSlicer/OrcaSlicer/archive/refs/tags/v2.4.2.tar.gz)).
 Qt and PySide6 are under LGPL-3.0. Every download has a `licenses` folder with the licence texts
 and a `NOTICE.txt` with the source of each component.
 

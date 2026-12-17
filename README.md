@@ -1,10 +1,12 @@
 # Fleetslice
 
-**Slice for the Snapmaker U1, then run your printers from one place.**
+**Slice for the Snapmaker U1 or a Bambu Lab A1 mini, P1S or P2S, then run your printers from one
+place.**
 
 Fleetslice is a desktop slicer with a multi-printer dashboard and print queue. It uses
 [Snapmaker Orca](https://github.com/Snapmaker/OrcaSlicer) as its slicing engine, so the slicing
-is Orca's. What Fleetslice adds is what happens around it.
+is Orca's. For Bambu Lab printers it uses [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer),
+with one filament per print. What Fleetslice adds is what happens around it.
 
 > [!WARNING]
 > **Early software.** It has not been printed with or tried on a real printer. All printer features
@@ -68,7 +70,8 @@ cut connectors, custom G-code and Full Spectrum colour mixing.
 ## Install
 
 Download the installer for your system from
-**[Releases](https://github.com/VenceeM/fleetslice/releases)**. Snapmaker Orca is included.
+**[Releases](https://github.com/VenceeM/fleetslice/releases)**. Snapmaker Orca and OrcaSlicer are
+included.
 
 | System | File |
 |---|---|
@@ -90,6 +93,10 @@ git clone https://github.com/VenceeM/fleetslice.git
 cd fleetslice
 uv run fleetslice-gui
 ```
+
+For Bambu Lab printers you also need
+[OrcaSlicer 2.4.2](https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/v2.4.2); see the
+[guide](docs/GUIDE.md#slicing-for-bambu-lab-printers).
 
 If Fleetslice does not find Orca, click **Locate Orca…**. With the Linux AppImage of Orca, unpack
 it first:

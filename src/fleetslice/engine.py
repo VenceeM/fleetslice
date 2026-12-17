@@ -1,10 +1,10 @@
-"""Slice with an installed Snapmaker Orca or OrcaSlicer."""
+"""Slice with Snapmaker Orca, and for Bambu Lab printers with OrcaSlicer."""
 
 import json
 import os
 import shutil
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from platformdirs import user_data_path
@@ -12,6 +12,12 @@ from platformdirs import user_data_path
 from fleetslice import checks, paint, scene, schema
 
 VENDOR = "Snapmaker"
+BAMBU_VENDOR = "BBL"
+# The Bambu Lab printers that are offered; each was checked by slicing with OrcaSlicer 2.4.2.
+BAMBU_MODELS = ("Bambu Lab A1 mini", "Bambu Lab P1S", "Bambu Lab P2S")
+PACKAGE = "print.gcode.3mf"  # what the engine is told to export for a Bambu Lab printer
+# Profiles name the plate types they refuse with these; the G-code setting calls it otherwise.
+_PLATE_ALIASES = {"Smooth Cool Plate": "Cool Plate"}
 KINDS = ("machine", "process", "filament")
 # Set by fleetslice itself, never taken from a preset or project.
 _INTERNAL = ("wipe_tower_x", "wipe_tower_y")
@@ -106,23 +112,64 @@ def find_executable(chosen: str | None = None) -> Path:
     raise EngineError("Snapmaker Orca was not found")
 
 
-def find_profiles(executable: Path) -> Path:
+def find_profiles(executable: Path, vendor: str = VENDOR) -> Path:
     """Locate the vendor profiles shipped beside the engine."""
     for folder in list(executable.parents)[:3]:
         for relative in ("resources/profiles", "Resources/profiles"):
-            profiles = folder / relative / VENDOR
-            if profiles.is_dir():
+            profiles = folder / relative / vendor
+            # OrcaSlicer 2.5 packs its profiles into one file, which cannot be read here.
+            if (profiles / "machine").is_dir():
                 return profiles
-    raise EngineError(f"no {VENDOR} profiles found near {executable}")
+    raise EngineError(f"no {vendor} profiles found near {executable}")
+
+
+def find_bambu_executable(chosen: str | None = None) -> Path | None:
+    """OrcaSlicer, for Bambu Lab printers: FLEETSLICE_BAMBU_ORCA, else the usual places.
+
+    chosen is tried first but is passed over if it cannot slice for Bambu Lab printers.
+    """
+    explicit = os.environ.get("FLEETSLICE_BAMBU_ORCA")
+    unpacked = user_data_path("fleetslice", appauthor=False) / "engine-bambu/squashfs-root/AppRun"
+    candidates = [chosen, explicit] if explicit else [
+        chosen,
+        unpacked,
+        shutil.which("orca-slicer"),
+        "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer",
+        r"C:\Program Files\OrcaSlicer\orca-slicer.exe",
+    ]
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            try:
+                root = find_profiles(Path(candidate).resolve(), BAMBU_VENDOR)
+            except EngineError:
+                continue
+            # Snapmaker Orca has some Bambu Lab profiles too, but no P2S, and cannot slice
+            # for the A1 mini.
+            if (root / "machine" / "Bambu Lab P2S 0.4 nozzle.json").is_file():
+                return Path(candidate)
+    return None
 
 
 class Profiles:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, models: Sequence[str] = ()) -> None:
+        """models, if given, limits the printers offered to these printer models.
+
+        OrcaSlicer's shared filament library, beside root, is read for what profiles inherit
+        from it; its own entries are not offered.
+        """
+        self._models = tuple(models)
         self._by_name: dict[str, dict[str, dict]] = {kind: {} for kind in KINDS}
         for kind in KINDS:
             for file in (root / kind).rglob("*.json"):
                 data = json.loads(file.read_text(encoding="utf-8-sig"))
                 self._by_name[kind][data.get("name", file.stem)] = data
+        self._library: set[str] = set()
+        for file in (root.parent / "OrcaFilamentLibrary" / "filament").rglob("*.json"):
+            data = json.loads(file.read_text(encoding="utf-8-sig"))
+            name = data.get("name", file.stem)
+            if name not in self._by_name["filament"]:
+                self._by_name["filament"][name] = data
+                self._library.add(name)
 
     def names(self, kind: str, printer: str | None = None) -> list[str]:
         """Selectable profiles, limited to those that support the printer if given."""
@@ -130,6 +177,11 @@ class Profiles:
         for name, data in self._by_name[kind].items():
             if data.get("instantiation") != "true":
                 continue
+            if kind == "filament" and name in self._library:
+                continue
+            if kind == "machine" and self._models:
+                if self.resolve(kind, name).get("printer_model") not in self._models:
+                    continue
             if printer and printer not in self.resolve(kind, name).get("compatible_printers", []):
                 continue
             found.append(name)
@@ -156,6 +208,72 @@ class Profiles:
 def preferred(names: list[str], prefix: str) -> str | None:
     """The first name starting with prefix, else the first name."""
     return next((name for name in names if name.startswith(prefix)), names[0] if names else None)
+
+
+@dataclass(frozen=True)
+class Engine:
+    """A slicing program and the printer profiles that come with it."""
+
+    executable: Path
+    profiles: Profiles
+
+
+def load_engines(chosen: str | None = None) -> list[Engine]:
+    """Snapmaker Orca's printers, then OrcaSlicer's Bambu Lab ones, whichever are installed.
+
+    Raises EngineError if there is neither.
+    """
+    engines, problem = [], None
+    try:
+        executable = find_executable(chosen)
+        engines.append(Engine(executable, Profiles(find_profiles(executable))))
+    except EngineError as error:
+        problem = error
+    if bambu := find_bambu_executable(chosen):
+        root = find_profiles(bambu.resolve(), BAMBU_VENDOR)
+        engines.append(Engine(bambu, Profiles(root, BAMBU_MODELS)))
+    if not engines:
+        raise problem
+    return engines
+
+
+def engine_for(engines: Sequence[Engine], machine: str) -> Engine:
+    for found in engines:
+        if machine in found.profiles.names("machine"):
+            return found
+    raise EngineError(f"no installed slicing engine has the printer {machine}")
+
+
+def is_bambu(machine: Mapping) -> bool:
+    return str(machine.get("printer_model", "")).startswith("Bambu Lab")
+
+
+def toolheads_of(machine: Mapping) -> int:
+    """How many filaments one print can use.
+
+    One on a Bambu Lab printer: printing several colours from an AMS is not offered.
+    """
+    return 1 if is_bambu(machine) else scene.TOOLHEADS
+
+
+def _model_of(profiles: Profiles, machine: Mapping) -> dict:
+    """The printer model's own file, which names its default and unusable plates."""
+    return profiles.resolve("machine", machine["printer_model"]) if is_bambu(machine) else {}
+
+
+def default_plate(profiles: Profiles, machine: Mapping) -> str | None:
+    return machine.get("default_bed_type") or _model_of(profiles, machine).get("default_bed_type")
+
+
+def plates_for(profiles: Profiles, machine: Mapping) -> list[str]:
+    """The build plates that can be chosen for this printer."""
+    if not is_bambu(machine):
+        return ["Textured PEI Plate", "High Temp Plate", "Cool Plate", "Engineering Plate"]
+    refused = str(_model_of(profiles, machine).get("not_support_bed_type", "")).split(";")
+    refused = {_PLATE_ALIASES.get(name, name) for name in refused}
+    every = ["Textured PEI Plate", "High Temp Plate", "Cool Plate", "Engineering Plate",
+             "Textured Cool Plate", "Supertack Plate"]
+    return [name for name in every if name not in refused]
 
 
 @dataclass(frozen=True)
@@ -187,11 +305,16 @@ def slice_arguments(profiles: Profiles, job: Job, work: Path) -> list[str]:
     that is unknown or out of range.
     """
     machine = profiles.resolve("machine", job.machine)
+    bambu = is_bambu(machine)
+    if bambu:
+        job = _single_filament(job, machine)
     _check_settings(job, machine)
     process = profiles.resolve("process", job.process) | dict(job.overrides)
+    if bambu:
+        process["support_filament"] = process["support_interface_filament"] = "0"
     # The command line assumes a Cool Plate, which runs the bed far colder than the
     # plate the printer ships with, so always say which plate is fitted.
-    plate = job.plate or machine.get("default_bed_type")
+    plate = job.plate or default_plate(profiles, machine)
     if plate:
         process["curr_bed_type"] = plate
     _pin_support(profiles, job, process)
@@ -229,8 +352,28 @@ def slice_arguments(profiles: Profiles, job: Job, work: Path) -> list[str]:
         "--load-filaments", ";".join(filaments),
         "--slice", "0",
         "--outputdir", str(work),
+        *(["--export-3mf", PACKAGE] if bambu else []),
         *model_arguments,
     ]
+
+
+def _single_filament(job: Job, machine: Mapping) -> Job:
+    """The job as a Bambu Lab printer prints it: one filament, on that printer's own bed."""
+    if len(job.filaments) != 1:
+        raise EngineError("this printer is sliced for one filament")
+    model = job.model
+    if isinstance(model, scene.Plate):
+        objects = [replace(item, toolhead=1, paint={}) for item in model.objects]
+        model = scene.Plate(scene.Bed.from_machine(machine), objects)
+    return replace(job, model=model, toolhead=1)
+
+
+def output_file(work: Path) -> Path | None:
+    """The file to print: the Bambu package if one was exported, else the G-code."""
+    package = work / PACKAGE
+    if package.is_file():
+        return package
+    return next(iter(sorted(work.glob("*.gcode"))), None)
 
 
 def _check_settings(job: Job, machine: dict) -> None:

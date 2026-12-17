@@ -31,7 +31,7 @@ from fleetslice.gui.widgets import button, heading, hint
 from fleetslice.gui.workers import Workers
 
 _ID = Qt.ItemDataRole.UserRole
-GCODE_FILTER = "G-code (*.gcode *.gco *.g *.bgcode)"
+GCODE_FILTER = "G-code (*.gcode *.gco *.g *.bgcode *.gcode.3mf)"
 
 
 class AddDialog(QDialog):

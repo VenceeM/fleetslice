@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fleetslice import automation, config, fleet, print_queue
+from fleetslice import automation, config, fleet, package, print_queue
 from fleetslice.connectors import FileOnPrinter, PrinterError, PrintStarted
 from fleetslice.gui.monitor import Monitor, redact_all
 from fleetslice.gui.printer_card import PrinterCard
@@ -475,13 +475,24 @@ class DevicePage(QWidget):
     def upload(self, name: str) -> None:
         if not self.result:
             return
+        printer = self.printers().get(name)
+        if not printer:
+            return
+        # Bambu Lab printers are sliced a .gcode.3mf, all others plain G-code.
+        packaged = package.is_package(self.result.gcode)
+        if packaged != (printer.kind == "bambu"):
+            self.note(f"{name}: the plate was sliced for another kind of printer; slice it "
+                      "for this one.")
+            return
+        suffix = package.SUFFIX if packaged else ".gcode"
         file_name, accepted = QInputDialog.getText(
-            self, "Upload G-code", f"File name on {name}:", text=self.result.name
+            self, "Upload G-code", f"File name on {name}:",
+            text=self.result.name,
         )
         file_name = Path(file_name.strip()).name
         if accepted and file_name:
-            if not file_name.lower().endswith(".gcode"):
-                file_name += ".gcode"
+            if not file_name.lower().endswith(suffix):
+                file_name += suffix
             self._upload(name, file_name)
 
     def _upload(self, name: str, file_name: str, overwrite: bool = False) -> None:

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-from fleetslice import mesh, presets
+from fleetslice import mesh, package, presets
 from fleetslice.gui.jobs import PREPARE
 
 MODEL_FILTER = "Models (*.stl *.obj *.3mf *.STL *.OBJ *.3MF)"
@@ -146,10 +146,15 @@ class Files:
         if not self.result:
             return
         folder = Path(self.settings.value("folder", "") or Path.home())
+        suffix = package.SUFFIX if package.is_package(Path(self.result.name)) else ".gcode"
+        kind = "Bambu Lab print file" if suffix == package.SUFFIX else "G-code"
         path, _ = QFileDialog.getSaveFileName(
-            self, "Export G-code", str(folder / self.result.name), "G-code (*.gcode)"
+            self, "Export G-code", str(folder / self.result.name), f"{kind} (*{suffix})"
         )
         if path:
+            # A Bambu Lab printer only takes the file under its full ending.
+            if suffix == package.SUFFIX and not path.lower().endswith(suffix):
+                path = path.removesuffix(".3mf").removesuffix(".gcode") + suffix
             self.write_gcode(Path(path))
 
     def write_gcode(self, path: Path) -> None:

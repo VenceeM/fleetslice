@@ -40,7 +40,6 @@ class Window(Chrome, Files, Jobs, QMainWindow):
         self.resize(1360, 860)
         self.setAcceptDrops(True)
         self.settings = QSettings("fleetslice", "fleetslice")
-        self.executable: Path | None = None
         self.result: Result | None = None
         self.project_path: Path | None = None
         self._check_cache: dict = {}
@@ -103,18 +102,19 @@ class Window(Chrome, Files, Jobs, QMainWindow):
     # Engine and settings
 
     @property
+    def executable(self) -> Path | None:
+        return self.sidebar.executable
+
+    @property
     def profiles(self) -> engine.Profiles | None:
         return self.sidebar.profiles
 
     def load_engine(self, chosen: str | None) -> None:
         try:
-            executable = engine.find_executable(chosen)
-            profiles = engine.Profiles(engine.find_profiles(executable))
-            self.sidebar.set_profiles(profiles)
+            self.sidebar.set_engines(engine.load_engines(chosen))
         except (engine.EngineError, OSError, ValueError, KeyError) as error:
             self.say(f"{error}. Use “Locate Orca…” to choose it.")
         else:
-            self.executable = executable
             self.say("Add or drop a model to begin.")
             if last := presets.load_last():
                 missing = self.sidebar.restore(last)
@@ -140,16 +140,24 @@ class Window(Chrome, Files, Jobs, QMainWindow):
             self.say(f"This printer profile cannot be used: {error}")
             return
         self.view.set_bed(self.document.plate.bed)
+        self.objects.set_toolheads(self.document.plate.bed.toolheads)
+        if self.document.plate.bed.toolheads == 1:
+            self.set_painting(False)
 
     def model_heads(self) -> list[int]:
         """Toolheads the objects print with, support aside."""
+        if self.document.plate.bed.toolheads == 1:
+            return [1]
         used = set().union(*(paint.used(item) for item in self.document.plate.objects))
         return sorted(head for head in used if 1 <= head <= scene.TOOLHEADS) or [1]
 
     def draw_objects(self, bad: set[int] = frozenset()) -> None:
         # While painting, the selection is not tinted: it would falsify the colours.
         selected = None if self.view.painting else self.document.selected
-        self.view.show_objects(self.document.plate.objects, selected, self.sidebar.colours, bad)
+        colours = self.sidebar.colours
+        if self.document.plate.bed.toolheads == 1:  # everything prints in the one filament
+            colours = colours[:1] * len(colours)
+        self.view.show_objects(self.document.plate.objects, selected, colours, bad)
 
     def settings_changed(self) -> None:
         self.invalidate("Settings changed. Slice again.")
@@ -210,7 +218,9 @@ class Window(Chrome, Files, Jobs, QMainWindow):
         plate = scene.Plate(source.bed, [replace(item) for item in source.objects])
         try:
             process = self.sidebar.resolved_process()
-            filaments = {n: self.sidebar.resolved_filament(n) for n in range(1, 5)}
+            filaments = {
+                n: self.sidebar.resolved_filament(n) for n in range(1, self.sidebar.toolheads + 1)
+            }
         except engine.EngineError as error:
             self.say(str(error))
             return
@@ -248,10 +258,13 @@ class Window(Chrome, Files, Jobs, QMainWindow):
             (self.delete_action, preparing and chosen),
             (self.arrange_action, preparing and bool(document.plate.objects)),
             (self.flat_action, preparing and bool(document.plate.objects)),
-            (self.paint_action, preparing and bool(document.plate.objects)),
+            (self.paint_action, preparing and bool(document.plate.objects)
+             and document.plate.bed.toolheads > 1),
             (self.cut_action, preparing and chosen and not self.view.painting),
             (self.settings_action, preparing and chosen and self.sidebar.ready()),
-            (self.tower_action, not busy and self.sidebar.ready() and self.executable is not None),
+            # The tower rewrites G-code, which is only done for plain G-code printers.
+            (self.tower_action, not busy and self.sidebar.ready() and self.executable is not None
+             and document.plate.bed.toolheads > 1),
         ):
             action.setEnabled(enabled)
         sliceable = (
@@ -313,9 +326,7 @@ class Window(Chrome, Files, Jobs, QMainWindow):
         if item := self.document.selected:
             item.x += dx
             item.y += dy
-            self.view.show_objects(
-                self.document.plate.objects, item, self.sidebar.colours, set()
-            )
+            self.draw_objects()
 
     def drag_finished(self) -> None:
         self.document.commit()

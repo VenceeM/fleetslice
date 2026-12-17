@@ -576,6 +576,13 @@ FILAMENT: tuple[Setting, ...] = (
 FILAMENT_BY_KEY: dict[str, Setting] = {s.key: s for s in FILAMENT}
 
 
+# Settings that only mean something where one print can use several toolheads.
+MULTI_TOOLHEAD = frozenset(
+    {"support_filament", "support_interface_filament"}
+    | {s.key for s in PROCESS if s.group == "Prime tower and toolchanges"}
+)
+
+
 def valid(key: str, value: object) -> bool:
     """Whether key is a process setting and value is safe to hand to the engine."""
     setting = BY_KEY.get(key)

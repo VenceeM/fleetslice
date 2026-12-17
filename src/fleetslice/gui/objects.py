@@ -42,7 +42,8 @@ class ObjectPanel(QWidget):
         column.setContentsMargins(0, 6, 0, 0)
 
         new = QHBoxLayout()
-        new.addWidget(QLabel("New objects use"))
+        self.new_label = QLabel("New objects use")
+        new.addWidget(self.new_label)
         self.new_toolhead = combo(tuple(f"Toolhead {n}" for n in range(1, 5)))
         new.addWidget(self.new_toolhead, 1)
         column.addLayout(new)
@@ -60,6 +61,7 @@ class ObjectPanel(QWidget):
         self.toolhead = combo(tuple(f"Toolhead {n}" for n in range(1, 5)))
         self.toolhead.currentIndexChanged.connect(lambda _: self._set_toolhead())
         form.addRow("Toolhead", self.toolhead)
+        self.form = form
         self.position = [number(-500, 800, "", 1) for _ in range(2)]
         self.rotation = [number(-360, 360, "°", 15) for _ in range(3)]
         self.scale = [number(1, 10000, "%", 5) for _ in range(3)]
@@ -101,6 +103,13 @@ class ObjectPanel(QWidget):
         document.selection_changed.connect(self.refresh)
         self.refresh()
 
+    def set_toolheads(self, count: int) -> None:
+        """Offer a toolhead choice only where the printer has more than one."""
+        self.new_label.setVisible(count > 1)
+        self.new_toolhead.setVisible(count > 1)
+        self.form.setRowVisible(self.toolhead, count > 1)
+        self.refresh()
+
     def set_default_toolhead(self, toolhead: int) -> None:
         self.new_toolhead.setCurrentIndex(toolhead - 1)
 
@@ -113,7 +122,9 @@ class ObjectPanel(QWidget):
         self.list.clear()
         for item in document.plate.objects:
             mark = "   ·   own settings" if item.settings else ""
-            entry = QListWidgetItem(f"{item.name}   ·   T{item.toolhead}{mark}")
+            single = document.plate.bed.toolheads == 1
+            tool = "" if single else f"   ·   T{item.toolhead}"
+            entry = QListWidgetItem(f"{item.name}{tool}{mark}")
             entry.setToolTip(item.name)
             self.list.addItem(entry)
         chosen = document.selected

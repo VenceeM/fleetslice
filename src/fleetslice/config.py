@@ -21,6 +21,8 @@ class Printer:
     nozzles: tuple[float, ...] = ()  # mm; one for every toolhead, or one each
     filaments: tuple[Filament | None, ...] = ()  # entered by the user, per toolhead
     auto_start: bool = False  # whether the dispatcher may start prints here
+    serial: str | None = None  # Bambu Lab only: the serial number
+    fingerprint: str | None = None  # Bambu Lab only: SHA-256 of its certificate
 
 
 def config_file() -> Path:

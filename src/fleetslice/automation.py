@@ -11,17 +11,18 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fleetslice import config, engine
+from fleetslice import config, engine, package
 from fleetslice.connectors import (
     CONNECTORS,
     Connector,
     FileOnPrinter,
     PrinterError,
     PrintStarted,
+    bambu_net,
 )
 
 # Printers
@@ -36,6 +37,11 @@ def candidate_urls(address: str, kind: str = "moonraker") -> list[str]:
         # It would be shown by "list" and in error messages.
         raise PrinterError("do not put a user name or password in the address")
     has_port = ":" in parts.netloc.rsplit("]", 1)[-1]
+    if kind == "bambu":
+        # The ports are fixed, and nothing here is spoken over HTTP.
+        if has_port or parts.scheme not in ("http", "bambu"):
+            raise PrinterError("give only the IP address or host name of a Bambu Lab printer")
+        return [f"bambu://{parts.netloc}"]
     if has_port:
         return [url]
     match kind:
@@ -51,7 +57,25 @@ def create_connector(printer: config.Printer) -> Connector:
     kind = CONNECTORS.get(printer.kind)
     if kind is None:
         raise PrinterError(f"unknown kind of printer: {printer.kind}")
-    return kind(printer.url, username=printer.username, secret=printer.secret)
+    extra = {}
+    if printer.kind == "bambu":
+        extra = {
+            "serial": printer.serial,
+            "fingerprint": printer.fingerprint,
+            "model": printer.model,
+        }
+    return kind(printer.url, username=printer.username, secret=printer.secret, **extra)
+
+
+def identified(printer: config.Printer) -> config.Printer:
+    """Remember a Bambu Lab printer's certificate the first time, before any login."""
+    if printer.kind != "bambu" or printer.fingerprint:
+        return printer
+    if not printer.serial:
+        raise PrinterError("give the printer's serial number")
+    host = urlsplit(printer.url).hostname or ""
+    fingerprint = bambu_net.read_fingerprint(host, CONNECTORS["bambu"].mqtt_port, printer.serial)
+    return replace(printer, fingerprint=fingerprint)
 
 
 def connect(name: str) -> Connector:
@@ -68,12 +92,15 @@ def add_printer(
     *,
     username: str | None = None,
     secret: str | None = None,
+    serial: str | None = None,
+    model: str | None = None,
 ) -> config.Printer:
     """Save a printer once it answers. Raise PrinterError if no address works."""
     failures = []
     for url in candidate_urls(address, kind):
-        printer = config.Printer(kind, url, username, secret)
+        printer = config.Printer(kind, url, username, secret, serial=serial, model=model)
         try:
+            printer = identified(printer)
             create_connector(printer).status()
         except PrinterError as error:
             failures.append(str(error))
@@ -85,7 +112,9 @@ def add_printer(
 
 # Folder watching
 
-GCODE_SUFFIXES = {".gcode", ".gco", ".g", ".bgcode"}
+GCODE_SUFFIXES = (".gcode", ".gco", ".g", ".bgcode")
+# What can be queued: G-code, or the package Bambu Lab printers take.
+PRINTABLE_SUFFIXES = (*GCODE_SUFFIXES, ".gcode.3mf")
 
 
 @dataclass(frozen=True)
@@ -129,6 +158,7 @@ class Watcher:
         self.folder = folder.resolve()
         self.printer = printer
         self.connector = connector
+        self.suffixes = getattr(connector, "suffixes", GCODE_SUFFIXES)
         self.settle = settle
         self.retry = retry
         self.state = state or state_file()
@@ -159,7 +189,7 @@ class Watcher:
         return sorted(
             path
             for path in self.folder.iterdir()
-            if path.suffix.lower() in GCODE_SUFFIXES
+            if path.name.lower().endswith(self.suffixes)
             and not path.name.startswith(".")
             and path.is_file()
         )
@@ -286,7 +316,14 @@ def _job_template(profiles: engine.Profiles, settings: SliceSettings) -> dict:
     """Everything an engine.Job needs apart from the model."""
     machine = _profile_name(profiles, "machine", settings.machine, None)
     heads = len(profiles.resolve("machine", machine).get("nozzle_diameter", [None]))
-    filaments = settings.filaments
+    resolved = profiles.resolve("machine", machine)
+    filaments, process = settings.filaments, settings.process
+    if engine.is_bambu(resolved):
+        heads = 1  # one filament: the U1's defaults give way to this printer's own
+        if process == U1_PROCESS:
+            process = resolved.get("default_print_profile", process)
+        if filaments == (U1_FILAMENT,):
+            filaments = tuple(resolved.get("default_filament_profile", filaments)[:1])
     if len(filaments) == 1:
         filaments = filaments * heads
     if len(filaments) != heads:
@@ -296,7 +333,7 @@ def _job_template(profiles: engine.Profiles, settings: SliceSettings) -> dict:
     colours = tuple(settings.colours[i % len(settings.colours)] for i in range(heads))
     return {
         "machine": machine,
-        "process": _profile_name(profiles, "process", settings.process, machine),
+        "process": _profile_name(profiles, "process", process, machine),
         "filaments": tuple(
             _profile_name(profiles, "filament", name, machine) for name in filaments
         ),
@@ -316,8 +353,10 @@ def _slice_one(
     timeout: float,
 ) -> SliceResult:
     model = job.model
-    taken = f"{out_dir / model.stem}.gcode already exists (use overwrite)"
-    if not overwrite and (out_dir / f"{model.stem}.gcode").exists():
+    bambu = engine.is_bambu(profiles.resolve("machine", job.machine))
+    extension = package.SUFFIX if bambu else ".gcode"
+    taken = f"{out_dir / model.stem}{extension} already exists (use overwrite)"
+    if not overwrite and (out_dir / f"{model.stem}{extension}").exists():
         return SliceResult(model, error=taken)
     if not model.is_file():
         return SliceResult(model, error="file not found")
@@ -336,13 +375,20 @@ def _slice_one(
         except subprocess.TimeoutExpired:
             return SliceResult(model, error=f"slicing took longer than {timeout:.0f} s")
         made = sorted(work.glob("*.gcode"))
+        if bambu:
+            made = [work / engine.PACKAGE] if (work / engine.PACKAGE).is_file() else []
         if run.returncode != 0 or not made:
             detail = (run.stderr + run.stdout).strip()[-400:]
             return SliceResult(model, error=f"slicing failed (exit {run.returncode}): {detail}")
+        if bambu:
+            try:
+                package.extract_gcode(made[0], work / "check.gcode")
+            except package.PackageError:
+                return SliceResult(model, error="the model needs more than one plate")
         outputs = []
         for number, source in enumerate(made, 1):
             suffix = "" if len(made) == 1 else f"-plate{number}"
-            target = out_dir / f"{model.stem}{suffix}.gcode"
+            target = out_dir / f"{model.stem}{suffix}{extension}"
             if not overwrite and target.exists():
                 return SliceResult(model, tuple(outputs), f"{target} already exists")
             # Copy under another extension first, so a folder watcher never sees half a file.
@@ -363,15 +409,21 @@ def slice_models(
     timeout: float = 1800,
     on_result: Callable[[SliceResult], None] | None = None,
 ) -> list[SliceResult]:
-    """Slice each model into out_dir/<model name>.gcode.
+    """Slice each model into out_dir/<model name>.gcode, or .gcode.3mf for Bambu Lab printers.
 
     Raise EngineError if the engine or a profile is missing. A model that fails is
     reported in its SliceResult and does not stop the others. This blocks, so a
     GUI should call it from a worker thread.
     """
-    executable = engine.find_executable(orca).resolve()
-    profiles = engine.Profiles(engine.find_profiles(executable))
-    template = _job_template(profiles, settings or SliceSettings())
+    settings = settings or SliceSettings()
+    engines = engine.load_engines(orca)
+    found = next(
+        (e for e in engines
+         if any(n.startswith(settings.machine) for n in e.profiles.names("machine"))),
+        engines[0],
+    )
+    executable, profiles = found.executable.resolve(), found.profiles
+    template = _job_template(profiles, settings)
     out_dir.mkdir(parents=True, exist_ok=True)
     results = []
     for model in models:

@@ -19,10 +19,15 @@ from fleetslice.connectors import CONNECTORS, Filament, PrinterError
 from fleetslice.gui.widgets import button, combo, hint, swatch_style
 from fleetslice.gui.workers import Workers
 
-SECRET_LABELS = {"octoprint": "API key", "prusalink": "Password"}
+SECRET_LABELS = {"octoprint": "API key", "prusalink": "Password", "bambu": "Access code"}
 MATERIALS = ("PLA", "PETG", "ABS", "ASA", "TPU", "PA", "PC", "PLA-CF", "PETG-CF")
 _NOT_ENTERED, _EMPTY = "(not entered)", "(empty)"
 DEFAULT_MODEL, DEFAULT_NOZZLE = "Snapmaker U1", "0.4"
+BAMBU_MODELS = ("Bambu Lab A1 mini", "Bambu Lab P1S", "Bambu Lab P2S")
+BAMBU_HELP = (
+    "On the printer, turn on LAN Only mode and then Developer Mode, and read the access code "
+    "there. Toolheads are the AMS slots in order, or the external spool."
+)
 
 
 def parse_nozzles(text: str) -> tuple[float, ...]:
@@ -60,9 +65,11 @@ class PrinterDialog(QDialog):
         form.addRow("Name", self.name)
         form.addRow("Kind", self.kind)
         form.addRow("Address", self.address)
+        self.serial = QLineEdit(placeholderText="printed on the printer and shown in its settings")
+        form.addRow("Serial number", self.serial)
         form.addRow("User", self.user)
         form.addRow(self.secret_label, self.secret)
-        self.model = combo((DEFAULT_MODEL,))
+        self.model = combo((DEFAULT_MODEL, *BAMBU_MODELS))
         self.model.setEditable(True)
         self.model.setCurrentText(DEFAULT_MODEL)
         self.nozzles = QLineEdit(DEFAULT_NOZZLE, placeholderText="0.4, or one per toolhead")
@@ -91,6 +98,8 @@ class PrinterDialog(QDialog):
             "The queue only gives a job to a printer whose model, nozzle and material match. "
             "What the printer reports about its filament wins over what is entered here."
         ))
+        self.bambu_help = hint(BAMBU_HELP)
+        column.addWidget(self.bambu_help)
         self.message = hint()
         column.addWidget(self.message)
         buttons = QDialogButtonBox()
@@ -104,6 +113,7 @@ class PrinterDialog(QDialog):
             self.kind.setCurrentText(self.old.kind)
             self.address.setText(self.old.url)
             self.user.setText(self.old.username or "")
+            self.serial.setText(self.old.serial or "")
             self.model.setCurrentText(self.old.model or "")
             self.nozzles.setText(", ".join(f"{n:g}" for n in self.old.nozzles))
         self.kind.currentTextChanged.connect(lambda _: self._kind_changed())
@@ -113,13 +123,15 @@ class PrinterDialog(QDialog):
         kind = self.kind.currentText()
         self.secret.clear()
         self.form.setRowVisible(self.user, kind == "prusalink")
+        self.form.setRowVisible(self.serial, kind == "bambu")
+        self.bambu_help.setVisible(kind == "bambu")
         self.form.setRowVisible(self.secret, kind in SECRET_LABELS)
         self.secret_label.setText(SECRET_LABELS.get(kind, "Secret"))
         kept = self.old and self.old.kind == kind and self.old.secret
         self.secret.setPlaceholderText("unchanged" if kept else "")
         if not self.old:  # other kinds of printer are unlikely to be a U1
             self.model.setCurrentText(DEFAULT_MODEL if kind == "moonraker" else "")
-            self.nozzles.setText(DEFAULT_NOZZLE if kind == "moonraker" else "")
+            self.nozzles.setText(DEFAULT_NOZZLE if kind in ("moonraker", "bambu") else "")
 
     def _choose_colour(self, head: int) -> None:
         start = QColor(self.colours[head] or "#ffffff")
@@ -148,7 +160,8 @@ class PrinterDialog(QDialog):
         name, address = self.name.text().strip(), self.address.text().strip()
         kind = self.kind.currentText()
         user = (self.user.text().strip() or None) if kind == "prusalink" else None
-        secret = self.secret.text().strip() or None
+        secret = typed = self.secret.text().strip() or None
+        serial = (self.serial.text().strip().upper() or None) if kind == "bambu" else None
         if not (name and address):
             self.message.setText("Give the printer a name and an address.")
             return
@@ -175,31 +188,43 @@ class PrinterDialog(QDialog):
         if kind in SECRET_LABELS and not secret:
             self.message.setText(f"{kind} needs its {SECRET_LABELS[kind]}.")
             return
+        if kind == "bambu":
+            if not serial:
+                self.message.setText("bambu needs the printer's serial number.")
+                return
+            if self.model.currentText().strip() not in BAMBU_MODELS:
+                self.message.setText("Choose the Bambu Lab model.")
+                return
         details = {
             "model": self.model.currentText().strip() or None,
             "nozzles": nozzles,
             "filaments": self._filaments(),
         }
-        if same_place and (user, secret) == (old.username, old.secret):
+        model = details["model"]
+        # Typing a Bambu Lab access code again also reads the printer's certificate anew.
+        unchanged = same_place and (user, secret, serial) == (old.username, old.secret, old.serial)
+        if unchanged and not (kind == "bambu" and typed):
             self._store(name, replace(old, **details), changed=False)
             return
 
-        def reach() -> str:
+        def reach() -> config.Printer:
             failures = []
             for url in urls:
+                printer = config.Printer(kind, url, user, secret, serial=serial, model=model)
                 try:
-                    automation.create_connector(config.Printer(kind, url, user, secret)).status()
+                    printer = automation.identified(printer)
+                    automation.create_connector(printer).status()
                 except PrinterError as error:
                     failures.append(str(error))
                 else:
-                    return url
+                    return printer
             raise PrinterError("\n".join(failures))
 
-        def done(url: str) -> None:
+        def done(found: config.Printer) -> None:
             self.save_button.setEnabled(True)
             if self.isVisible():
                 # Auto-start was agreed for the old connection, not for this one.
-                printer = config.Printer(kind, url, user, secret, **details)
+                printer = replace(found, **details)
                 self._store(name, printer, changed=True)
 
         def failed(error: Exception) -> None:

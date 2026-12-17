@@ -1,5 +1,6 @@
 """Printer connectors. To add a brand, write a module and register it here."""
 
+from fleetslice.connectors.bambu import Bambu
 from fleetslice.connectors.base import (
     IDLE_STATES,
     Connector,
@@ -16,10 +17,11 @@ from fleetslice.connectors.moonraker import Moonraker
 from fleetslice.connectors.octoprint import OctoPrint
 from fleetslice.connectors.prusalink import PrusaLink
 
-CONNECTORS: dict[str, type[Moonraker] | type[OctoPrint] | type[PrusaLink]] = {
+CONNECTORS: dict[str, type[Moonraker | OctoPrint | PrusaLink | Bambu]] = {
     "moonraker": Moonraker,
     "octoprint": OctoPrint,
     "prusalink": PrusaLink,
+    "bambu": Bambu,
 }
 
 __all__ = [

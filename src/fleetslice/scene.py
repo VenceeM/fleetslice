@@ -44,13 +44,23 @@ class Bed:
     width: float = 270.0
     depth: float = 270.0
     height: float = 270.05
+    excluded: tuple[Rect, ...] = ()  # areas of the bed nothing may be placed on
+    toolheads: int = TOOLHEADS  # filaments one print can use
 
     @classmethod
     def from_machine(cls, machine: dict) -> "Bed":
         corners = [tuple(map(float, c.split("x"))) for c in machine["printable_area"]]
         xs, ys = zip(*corners, strict=True)
+        excluded = []
+        area = [tuple(map(float, c.split("x"))) for c in machine.get("bed_exclude_area") or []]
+        if area:
+            ex, ey = zip(*area, strict=True)
+            if max(ex) > min(ex) and max(ey) > min(ey):
+                excluded.append(Rect(min(ex), min(ey), max(ex), max(ey)))
+        single = str(machine.get("printer_model", "")).startswith("Bambu Lab")
         return cls(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys),
-                   float(machine["printable_height"]))
+                   float(machine["printable_height"]), tuple(excluded),
+                   1 if single else TOOLHEADS)
 
     @property
     def x1(self) -> float:
@@ -253,7 +263,8 @@ class Plate:
         others = list(self.objects)
         self.objects += added
         clash = any(
-            not self._inside(new) or any(_collide(new.outline(), old.outline()) for old in others)
+            not self._inside(new) or self._on_excluded(new)
+            or any(_collide(new.outline(), old.outline()) for old in others)
             for new in added
         )
         if len(added) == 1 or clash:
@@ -275,7 +286,8 @@ class Plate:
     def settle(self, item: PlateObject) -> None:
         """Move an object clear of the others, if there is room."""
         others = [o for o in self.objects if o is not item]
-        if any(_collide(item.outline(), o.outline()) for o in others) or not self._inside(item):
+        clash = any(_collide(item.outline(), o.outline()) for o in others)
+        if clash or not self._inside(item) or self._on_excluded(item):
             self._pack([item], [o.bounds() for o in others], GAP)
 
     def remove(self, item: PlateObject) -> None:
@@ -290,6 +302,7 @@ class Plate:
 
     def _pack(self, items: list[PlateObject], taken: list[Rect], gap: float) -> list[PlateObject]:
         bed, left = self.bed, []
+        taken = [*taken, *bed.excluded]
         used = np.array([(r.x0, r.y0, r.x1, r.y1) for r in taken]).reshape(-1, 4)
         for item in sorted(items, key=lambda o: -o.size[0] * o.size[1]):
             width, depth, _ = item.size
@@ -320,6 +333,16 @@ class Plate:
                 and box.x1 <= bed.x1 + _TOUCH and box.y1 <= bed.y1 + _TOUCH
                 and item.size[2] <= bed.height + _TOUCH)
 
+    def _on_excluded(self, item: PlateObject) -> bool:
+        outline = item.outline()
+        return any(_collide(area.corners(), outline) for area in self.bed.excluded)
+
+    def used_toolheads(self, process: Mapping) -> list[int]:
+        """Toolheads that will print on this printer."""
+        if self.bed.toolheads == 1:
+            return [1]
+        return used_toolheads(self.objects, process)
+
     def out_of_bounds(self) -> list[PlateObject]:
         return [o for o in self.objects if not self._inside(o)]
 
@@ -337,6 +360,8 @@ class Plate:
         if not self.objects:
             return ["The plate is empty"]
         found = [f"{o.name} is outside the print volume" for o in self.out_of_bounds()]
+        found += [f"{o.name} is on the area of the bed this printer keeps clear"
+                  for o in self.objects if self._on_excluded(o)]
         found += [f"{a.name} overlaps {b.name}" for a, b in self.overlaps()]
         found += [f"{o.name} has no toolhead {o.toolhead}" for o in self.objects
                   if o.toolhead not in range(1, TOOLHEADS + 1)]
@@ -345,7 +370,7 @@ class Plate:
     # Prime tower
 
     def _needs_tower(self, process: Mapping) -> bool:
-        used = used_toolheads(self.objects, process)
+        used = self.used_toolheads(process)
         return len(used) > 1 and process.get("enable_prime_tower", "1") == "1"
 
     def _tower_side(self, process: Mapping) -> float:

@@ -14,6 +14,7 @@ from fleetslice.connectors import CONNECTORS, Filament, PrinterError
 SECRETS = {
     "octoprint": ("FLEETSLICE_API_KEY", "OctoPrint API key: "),
     "prusalink": ("FLEETSLICE_PASSWORD", "PrusaLink password: "),
+    "bambu": ("FLEETSLICE_ACCESS_CODE", "Bambu Lab LAN access code: "),
 }
 
 __all__ = ["candidate_urls", "main", "parser"]
@@ -32,10 +33,20 @@ def read_secret(kind: str) -> str | None:
     return secret
 
 
-def add(name: str, address: str, kind: str, username: str | None) -> None:
+def add(
+    name: str,
+    address: str,
+    kind: str,
+    username: str | None,
+    serial: str | None = None,
+    model: str | None = None,
+) -> None:
     candidate_urls(address, kind)  # reject a bad address before asking for the secret
+    if kind == "bambu" and not (serial and model):
+        raise PrinterError("a Bambu Lab printer also needs --serial and --model")
     printer = automation.add_printer(
-        name, address, kind, username=username, secret=read_secret(kind)
+        name, address, kind, username=username, secret=read_secret(kind),
+        serial=serial, model=model,
     )
     print(f"Saved {name} ({printer.url})")
 
@@ -269,12 +280,15 @@ def parser() -> argparse.ArgumentParser:
         "add",
         help="save a printer",
         epilog="OctoPrint reads its API key from FLEETSLICE_API_KEY and PrusaLink its "
-        "password from FLEETSLICE_PASSWORD; otherwise you are asked.",
+        "password from FLEETSLICE_PASSWORD, and Bambu Lab its LAN access code from "
+        "FLEETSLICE_ACCESS_CODE; otherwise you are asked.",
     )
     add_cmd.add_argument("name")
     add_cmd.add_argument("address", help="IP or hostname, optionally with :port")
     add_cmd.add_argument("--kind", choices=CONNECTORS, default="moonraker")
     add_cmd.add_argument("--user", help="PrusaLink user name (default: maker)")
+    add_cmd.add_argument("--serial", help="Bambu Lab serial number")
+    add_cmd.add_argument("--model", help='e.g. "Bambu Lab A1 mini"; needed for Bambu Lab')
 
     commands.add_parser("list", help="show saved printers")
 
@@ -318,7 +332,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         match args.command:
             case "add":
-                add(args.name, args.address, args.kind, args.user)
+                add(args.name, args.address, args.kind, args.user, args.serial, args.model)
             case "list":
                 for name, printer in config.load().items():
                     print(f"{name}\t{printer.kind}\t{printer.url}")

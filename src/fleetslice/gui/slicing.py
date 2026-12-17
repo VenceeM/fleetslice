@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, Signal
 
-from fleetslice import engine, gcode
+from fleetslice import engine, gcode, package
 from fleetslice.gui.workers import Workers
 
 
@@ -26,7 +26,20 @@ class Result:
 
 
 def read_result(raw: Path, process: Callable[[str], str] | None) -> tuple[Path, gcode.Toolpaths]:
-    """Post-process the engine's file if asked, so the engine's own version is never used."""
+    """Post-process the engine's file if asked, so the engine's own version is never used.
+
+    For a Bambu Lab package the whole package is kept and the G-code inside is previewed.
+    """
+    if package.is_package(raw):
+        if process:
+            raise ValueError("a .gcode.3mf cannot be post-processed")
+        inside = raw.with_name("preview.gcode")
+        package.extract_gcode(raw, inside)
+        text = inside.read_text(encoding="utf-8", errors="replace")
+        inside.unlink()
+        final = raw.with_name("result" + package.SUFFIX)
+        raw.replace(final)
+        return final, gcode.parse(text)
     text = raw.read_text(encoding="utf-8", errors="replace")
     final = raw.with_name("result.gcode")
     if process:
@@ -99,7 +112,7 @@ class Slicer(QObject):
         if not (self.busy and self._work):
             return
         work = Path(self._work.name)
-        made = sorted(work.glob("*.gcode"))
+        made = engine.output_file(work)
         if status != QProcess.ExitStatus.NormalExit or code != 0 or not made:
             output = bytes(self.process.readAllStandardError().data())
             output += bytes(self.process.readAllStandardOutput().data())
@@ -110,6 +123,8 @@ class Slicer(QObject):
         # The thread owns the folder now; cancelling must not delete it under the reader.
         self._work = None
         name, colours = self._name, self._colours
+        if package.is_package(made):
+            name = name.removesuffix(".gcode") + package.SUFFIX
 
         def done(value: object) -> None:
             if run != self._run:
@@ -124,4 +139,4 @@ class Slicer(QObject):
             if run == self._run:
                 self._fail(f"Could not use the sliced file: {error}")
 
-        self.workers.run(lambda: read_result(made[0], post), done, failed)
+        self.workers.run(lambda: read_result(made, post), done, failed)

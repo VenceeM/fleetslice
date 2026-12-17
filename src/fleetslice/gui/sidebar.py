@@ -45,8 +45,11 @@ class Sidebar(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.setFixedWidth(400)
-        self.profiles: engine.Profiles | None = None
+        self.profiles: engine.Profiles | None = None  # of the chosen printer's engine
+        self.executable = None  # the program that slices for it
+        self._engines: list[engine.Engine] = []
         self.colours = list(theme.FILAMENT_COLOURS)
+        self.toolheads = len(self.colours)  # filaments the chosen printer prints with
         self.filament_overrides: list[dict[str, str]] = [{} for _ in self.colours]
         self._hidden: dict[str, str] = {}  # changed settings that have no widget
         self._loading = False
@@ -204,7 +207,7 @@ class Sidebar(QWidget):
 
     def _support(self) -> tuple[dict[str, str], str]:
         """Settings that follow from the support toolheads, and what to tell the user."""
-        if not self.ready():
+        if not self.ready() or self.toolheads == 1:
             return {}, ""
         if not self.fields["enable_support"].isChecked():
             return {}, ""
@@ -253,8 +256,16 @@ class Sidebar(QWidget):
     # Profiles
 
     def set_profiles(self, profiles: engine.Profiles) -> None:
+        self._engines = []
         self.profiles = profiles
         self._fill(self.printer, profiles.names("machine"), DEFAULT_PRINTER)
+        self._load_printer()
+
+    def set_engines(self, engines: list[engine.Engine]) -> None:
+        """Offer the printers of every installed slicing engine."""
+        self._engines = list(engines)
+        names = sorted({n for found in engines for n in found.profiles.names("machine")})
+        self._fill(self.printer, names, DEFAULT_PRINTER)
         self._load_printer()
 
     @staticmethod
@@ -272,22 +283,47 @@ class Sidebar(QWidget):
 
     def _load_printer(self) -> None:
         name = self.printer.currentText()
+        if self._engines and name:
+            found = engine.engine_for(self._engines, name)
+            self.profiles, self.executable = found.profiles, found.executable
         if not (self.profiles and name):
             return
         self._loading = True
         self.filament_overrides = [{} for _ in self.colours]
-        self._fill(self.process, self.profiles.names("process", name), DEFAULT_PROCESS)
+        machine = self.machine()
+        bambu = engine.is_bambu(machine)
+        process, filament = DEFAULT_PROCESS, DEFAULT_FILAMENT
+        if bambu:
+            process = machine.get("default_print_profile", process)
+            filament = (machine.get("default_filament_profile") or [filament])[0]
+        self._fill(self.process, self.profiles.names("process", name), process)
         filaments = self.profiles.names("filament", name)
         for box in self.filaments:
-            self._fill(box, filaments, DEFAULT_FILAMENT)
-        self.plate.setCurrentText(self.machine().get("default_bed_type", PLATES[0]))
+            self._fill(box, filaments, filament)
+        self._show_toolheads(engine.toolheads_of(machine))
+        self.plate.blockSignals(True)
+        self.plate.clear()
+        self.plate.addItems(engine.plates_for(self.profiles, machine))
+        self.plate.blockSignals(False)
+        self.plate.setCurrentText(engine.default_plate(self.profiles, machine) or PLATES[0])
         self.load_process()
-        machine = self.machine()
         self.panel.set_limits(lambda setting: schema.machine_limits(setting, machine))
         self._loading = False
         self._mark()
         self.printer_changed.emit()
         self.changed.emit()
+
+    def _show_toolheads(self, count: int) -> None:
+        self.toolheads = count
+        for index, widgets in enumerate(
+            zip(self.swatches, self.filaments, self.tune, strict=True)
+        ):
+            for widget in widgets:
+                widget.setVisible(index < count)
+        self.swatches[0].setToolTip("Colour of the filament" if count == 1
+                                    else "Colour of toolhead 1")
+        self.panel.set_unused(schema.MULTI_TOOLHEAD if count == 1 else frozenset())
+        self.default_toolhead = min(self.default_toolhead, count)
 
     def load_process(self) -> None:
         """Show the preset's own values, so changes are made relative to it."""
@@ -303,7 +339,10 @@ class Sidebar(QWidget):
         return self.profiles.resolve("machine", self.printer.currentText())
 
     def overrides(self) -> dict[str, str]:
-        return self._hidden | self.panel.overrides()
+        chosen = self._hidden | self.panel.overrides()
+        if self.toolheads == 1:
+            chosen = {k: v for k, v in chosen.items() if k not in schema.MULTI_TOOLHEAD}
+        return chosen
 
     def apply(self, changes: dict[str, str]) -> list[str]:
         """Change process settings, as a warning's one-click fix does.
@@ -337,7 +376,7 @@ class Sidebar(QWidget):
             return profile  # refused, with the reason, when slicing
 
     def ready(self) -> bool:
-        boxes = (self.printer, self.process, *self.filaments)
+        boxes = (self.printer, self.process, *self.filaments[: self.toolheads])
         return self.profiles is not None and all(box.currentText() for box in boxes)
 
     # Colours
@@ -359,12 +398,12 @@ class Sidebar(QWidget):
             printer=self.printer.currentText(),
             process=self.process.currentText(),
             plate=self.plate.currentText(),
-            filaments=tuple(box.currentText() for box in self.filaments),
-            colours=tuple(self.colours),
+            filaments=tuple(box.currentText() for box in self.filaments[: self.toolheads]),
+            colours=tuple(self.colours[: self.toolheads]),
             toolhead=self.default_toolhead,
             overrides=self.overrides(),
             filament_overrides=(
-                tuple(dict(v) for v in self.filament_overrides)
+                tuple(dict(v) for v in self.filament_overrides[: self.toolheads])
                 if any(self.filament_overrides) else ()
             ),
         )
@@ -385,13 +424,13 @@ class Sidebar(QWidget):
         choose(self.process, preset.process)
         self.load_process()
         choose(self.plate, preset.plate)
-        for box, name in zip(self.filaments, preset.filaments, strict=False):
+        for box, name in zip(self.filaments[: self.toolheads], preset.filaments, strict=False):
             choose(box, name)
         for index, colour in enumerate(preset.colours[: len(self.colours)]):
             if QColor(colour).isValid():
                 self.colours[index] = QColor(colour).name()
                 self._paint(index)
-        self.default_toolhead = min(preset.toolhead, len(self.colours))
+        self.default_toolhead = min(preset.toolhead, self.toolheads)
         self._loading = False
         for index in range(len(self.filaments)):
             saved = preset.filament_overrides[index : index + 1]
