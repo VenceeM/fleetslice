@@ -223,10 +223,11 @@ class SpoolPanel(QWidget):
         if not spool:
             return
         dialog = SpoolDialog(self.printers(), spool, self)
+        shown = dialog.values()  # the boxes round, so this is not quite what is stored
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         # Only what was changed: a print may have taken filament off meanwhile.
-        changes = {k: v for k, v in dialog.values().items() if v != getattr(spool, k)}
+        changes = {k: v for k, v in dialog.values().items() if v != shown[k]}
         printer, head = dialog.loaded()
 
         def work(store: inventory.Inventory) -> None:

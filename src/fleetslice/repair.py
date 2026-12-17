@@ -41,15 +41,21 @@ class Report:
 
     def lines(self) -> list[str]:
         """The report in words."""
+        def of(count: int, word: str) -> str:
+            return f"{count} {word}{'' if count == 1 else 's'}"
+
         found = [
-            (self.empty_removed, "empty faces removed"),
-            (self.duplicates_removed, "duplicate faces removed"),
-            (self.flipped, "faces turned to point outwards"),
-            (self.holes_filled, f"holes closed with {self.faces_added} new faces"),
-            (self.open_edges, "open edges could not be closed"),
-            (self.shared_edges, "edges are shared by more than two faces (not repaired)"),
+            (self.empty_removed, f"{of(self.empty_removed, 'empty face')} removed"),
+            (self.duplicates_removed,
+             f"{of(self.duplicates_removed, 'duplicate face')} removed"),
+            (self.flipped, f"{of(self.flipped, 'face')} turned to point outwards"),
+            (self.holes_filled,
+             f"{of(self.holes_filled, 'hole')} closed with {of(self.faces_added, 'new face')}"),
+            (self.open_edges, f"{of(self.open_edges, 'open edge')} could not be closed"),
+            (self.shared_edges, f"{of(self.shared_edges, 'edge')} shared by more than two "
+                                "faces (not repaired)"),
         ]
-        return [f"{count} {what}" for count, what in found if count] or ["No faults found"]
+        return [what for count, what in found if count] or ["No faults found"]
 
 
 @dataclass(frozen=True)
@@ -226,6 +232,12 @@ def _outward(points: np.ndarray, faces: np.ndarray, shell: np.ndarray) -> np.nda
     high = np.full((count, 3), -np.inf)
     np.minimum.at(low, shell, corners.min(axis=1))
     np.maximum.at(high, shell, corners.max(axis=1))
+    # Only a closed shell has a volume to judge it by; a loose piece of surface does not.
+    closed = np.ones(count, bool)
+    directed, _, _ = _edges(faces)
+    edges = np.column_stack([np.repeat(shell, 3), np.sort(directed, axis=1)])
+    edges, uses = np.unique(edges, axis=0, return_counts=True)
+    closed[edges[uses % 2 == 1, 0]] = False
     turn = np.zeros(count, bool)
     outer_turned = []
     nested = []
@@ -233,12 +245,13 @@ def _outward(points: np.ndarray, faces: np.ndarray, shell: np.ndarray) -> np.nda
         around = (low < low[number]).all(axis=1) & (high > high[number]).all(axis=1)
         if around.any():
             nested.append((number, np.flatnonzero(around)))
-        elif total[number] < 0:
+        elif total[number] < 0 and closed[number]:
             turn[number] = True
             outer_turned.append(number)
     # A model saved wholly inside out has its cavities the wrong way round too.
     for number, around in nested:
-        turn[number] = total[number] > 0 and bool(np.isin(around, outer_turned).any())
+        inverted = bool(np.isin(around, outer_turned).any())
+        turn[number] = closed[number] and total[number] > 0 and inverted
     return turn[shell]
 
 

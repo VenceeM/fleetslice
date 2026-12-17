@@ -82,11 +82,16 @@ def _held(tray: dict) -> Filament | None:
     return Filament(material, _colour(tray.get("tray_color"))) if material else None
 
 
+def _ams_units(ams: dict) -> list[dict]:
+    """The AMS units with four slots, numbered 0 to 3; others are not used."""
+    return [u for u in ams.get("ams") or [] if 0 <= int(u["id"]) < 4]
+
+
 def filaments_of(report: dict[str, Any]) -> tuple[Filament | None, ...] | None:
     ams = report.get("ams")
     if not isinstance(ams, dict):
         return None
-    units = [u for u in ams.get("ams") or [] if 0 <= int(u["id"]) < 4]
+    units = _ams_units(ams)
     if not units:
         external = report.get("vt_tray")
         if not isinstance(external, dict):
@@ -266,7 +271,8 @@ class Bambu:
             raise NotSent(f"{self.host} sent a filament list that cannot be read") from error
         if slots is None:
             raise NotSent("the printer did not say whether it has an AMS")
-        use_ams = bool((report.get("ams") or {}).get("ams"))
+        # The same test as filaments_of, so the slot printed from is the one that was checked.
+        use_ams = bool(_ams_units(report.get("ams") or {}))
         stem = name[: -len(package.SUFFIX)]
         number = held.command("print", {
             "command": "project_file",

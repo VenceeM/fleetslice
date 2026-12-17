@@ -2,6 +2,9 @@
 
 # (words found in the error, what happened and what to do). First match wins.
 _RULES = (
+    (("missing host", "error while loading shared libraries"),
+     "The slicing program cannot start because this computer is missing a system library. "
+     "“Details…” names it and how to install it."),
     (("snapmaker orca was not found", "no snapmaker profiles", "no bbl profiles"),
      "The slicing program was not found. Use “Locate Orca…” (or Help ▸ Setup) to choose it."),
     (("could not start",),

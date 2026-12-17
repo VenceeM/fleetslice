@@ -159,10 +159,13 @@ class Row(QWidget):
         box.blockSignals(False)
 
     def limit(self, low: float, high: float) -> None:
+        # Clamping what is shown is not the user changing it; show_value puts it back.
+        self.editor.blockSignals(True)
         if isinstance(self.editor, QSpinBox):
             self.editor.setRange(int(low), int(high))
         elif isinstance(self.editor, QDoubleSpinBox):
             self.editor.setRange(low, high)
+        self.editor.blockSignals(False)
 
 
 # What the simple mode shows; anything the user has changed is shown as well.

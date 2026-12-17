@@ -77,7 +77,7 @@ def test_repair_closes_holes_and_can_be_undone(window, application, monkeypatch,
     window.repair_open_meshes()
     pump(application, lambda: not window.working)
     assert len(window.document.plate.objects[0].triangles) == 12
-    assert "holes closed" in window.reports[-1]
+    assert "1 hole closed with 1 new face." in window.reports[-1]
     window.document.undo()
     assert len(window.document.plate.objects[0].triangles) == 11
 
@@ -171,3 +171,37 @@ def test_the_spool_dialog_asks_for_a_name(application):
     dialog._check()
     assert dialog.values()["remaining"] == 750 and dialog.loaded() == (None, 0)
 
+
+
+def test_narrowing_a_printers_limits_is_not_a_change(application):
+    from fleetslice import schema
+    from fleetslice.gui.settings_panel import SettingsPanel
+
+    panel = SettingsPanel(schema.PROCESS, schema.TABS)
+    panel.load({"travel_speed": "700"})
+    panel.set_limits(lambda setting: (setting.low, min(setting.high, 300)))
+    assert panel.overrides() == {} and panel.rows["travel_speed"].value() == "700"
+
+
+def test_editing_a_spool_name_leaves_its_weight_alone(application, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QDialog
+
+    from fleetslice import inventory
+    from fleetslice.gui import spools
+
+    monkeypatch.setenv("FLEETSLICE_CONFIG", str(tmp_path / "printers.json"))
+    store = inventory.Inventory()
+    spool = store.add("Red", "PLA", 1000, remaining=512.37)
+    panel = spools.SpoolPanel(lambda: [])
+    panel.show_usage(store.load())
+    panel.list.setCurrentRow(0)
+
+    def rename(dialog):
+        dialog.name.setText("Crimson")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(spools.SpoolDialog, "exec", rename)
+    panel._change = lambda work: work(store)
+    panel.edit()
+    found = store.load().spools[spool.id]
+    assert (found.name, found.remaining) == ("Crimson", 512.37)

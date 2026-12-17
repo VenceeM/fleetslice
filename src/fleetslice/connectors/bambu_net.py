@@ -206,11 +206,14 @@ class Session:
         with self.changed:
             if command == "push_status":
                 try:
-                    if all(key in report for key in FULL_REPORT):
+                    full = all(key in report for key in FULL_REPORT)
+                    # A change report ("msg": 1) may hold all of those too, when a print
+                    # begins. It must not wipe the error or filament slots already known.
+                    if full and not (report.get("msg") == 1 and self.full):
                         self.state = dict(report)
-                        self.full += 1
                     else:
                         _merge(self.state, report)
+                    self.full += full
                     self.heard = time.monotonic()
                 except (TypeError, AttributeError):
                     return

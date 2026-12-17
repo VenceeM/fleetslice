@@ -70,17 +70,24 @@ class ModelTools:
             self.document.plate.bed, [replace(o) for o in self.document.plate.objects]
         )
         copy = plate.objects[self.document.plate.objects.index(item)]
-        before = self._pose(item)
+        before, bed = self._pose(item), self.document.plate.bed
         process = self.process_settings()
         angle = float(item.settings.get(
             "support_threshold_angle", process.get("support_threshold_angle", 45)
         ) or 0) or 45.0
 
         def done(found: orient.Suggestion) -> None:
-            if item not in self.document.plate.objects or self._pose(item) != before:
+            if (item not in self.document.plate.objects or self._pose(item) != before
+                    or self.document.plate.bed != bed):
                 self.say(f"{item.name} changed meanwhile; it was not turned.")
                 return
             best, now = found.best, found.current
+            if found.blocked:
+                self.say(
+                    f"{item.name} would print better turned, but there is no room on the plate "
+                    "that way. Remove or move other objects and try again."
+                )
+                return
             if not found.better:
                 self.say(
                     f"{item.name} already stands well: about {now.overhang_area:.0f} mm² would "

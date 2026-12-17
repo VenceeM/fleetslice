@@ -135,3 +135,20 @@ def test_package_gets_pictures_and_keeps_its_gcode(tmp_path):
         assert b"cover-thumbnail-small" in archive.read("_rels/.rels")
         assert b'Extension="png"' in archive.read("[Content_Types].xml")
     assert not thumbnails.embed(path, [CUBE], ["#00FF00"])
+
+
+def test_a_loose_piece_of_surface_is_not_turned_over():
+    # Which side of an open sheet is "out" cannot be known, wherever it sits.
+    flat = box(-30, -30, -30, -20, -20, -20)[:2]
+    for sheet in (flat, flat[:, ::-1]):
+        assert repair.repair(sheet).report.flipped == 0
+
+
+def test_auto_orient_never_leaves_a_model_without_room():
+    plate = scene.Plate(scene.Bed(0, 0, 100, 100, 100))
+    # A wall standing on its thin edge: lying flat is better but is 90 mm wide.
+    wall = plate.add(box(0, 0, 0, 90, 4, 90), "wall")
+    plate.add(box(0, 0, 0, 90, 30, 10), "block")
+    assert not plate.problems()
+    found = orient.auto_orient(plate, wall)
+    assert found.blocked and wall.rotation == (0, 0, 0) and not plate.problems()

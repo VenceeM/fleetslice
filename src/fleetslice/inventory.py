@@ -120,7 +120,7 @@ class Inventory:
     def _load(self) -> Usage:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            spools = {item["id"]: Spool(**item) for item in data["spools"]}
+            spools = {item["id"]: _checked(Spool(**item)) for item in data["spools"]}
             records = [
                 Record(**{**item, **{k: tuple(item[k]) for k in ("grams", "materials", "prices")}})
                 for item in data["records"]

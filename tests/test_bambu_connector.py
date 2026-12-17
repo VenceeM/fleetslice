@@ -1,8 +1,10 @@
 """The Bambu Lab connector and queue, against a stand-in printer on 127.0.0.1."""
 
 import hashlib
+import json
 import ssl
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 from bambu_test_cert import CERTIFICATE
@@ -268,3 +270,29 @@ def test_queue_refuses_other_models_and_kinds(tmp_path):
     assert "Bambu Lab printer" in print_queue.incompatibility(job, seen("moonraker", A1))
     queue.remove(job.id)
     assert list(queue.files.iterdir()) == []
+
+
+def test_an_ams_that_is_not_checked_is_not_printed_from(printer):
+    """An AMS HT (unit 128) is not listed, so the external spool is what gets used."""
+    printer.state = report(
+        ams={"ams": [{"id": "128", "tray": [{"id": "0", "tray_type": "PA"}]}]},
+        vt_tray={"tray_type": "PLA"},
+    )
+    held = connector(printer)
+    assert [f.material for f in held.filaments()] == ["PLA"]
+    held.start("cube.gcode.3mf")
+    sent = printer.commands()[-1]
+    assert (sent["use_ams"], sent["ams_mapping"]) == (False, [-1])
+
+
+def test_a_change_report_does_not_wipe_what_is_known():
+    held = bambu_net.Session("127.0.0.1", 1, SERIAL, CODE, "")
+
+    def say(**fields):
+        payload = json.dumps({"print": {"command": "push_status", **fields}}).encode()
+        held._message(None, None, SimpleNamespace(payload=payload))
+
+    whole = dict.fromkeys(bambu_net.FULL_REPORT, 0)
+    say(**whole, print_error=5, msg=0)
+    say(**whole, msg=1)
+    assert held.state["print_error"] == 5 and held.full == 2

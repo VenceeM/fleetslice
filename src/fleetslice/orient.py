@@ -27,6 +27,7 @@ class Orientation:
 class Suggestion:
     best: Orientation
     current: Orientation
+    blocked: bool = False  # a better side exists, but there is no room to stand it so
 
     @property
     def better(self) -> bool:
@@ -53,7 +54,9 @@ def _rate(
     return Orientation(tuple(down.tolist()), overhang, contact, height, score)
 
 
-def suggest(item: scene.PlateObject, overhang_angle: float = 45.0) -> Suggestion:
+def suggest(
+    item: scene.PlateObject, overhang_angle: float = 45.0, max_height: float = math.inf
+) -> Suggestion:
     """Compare the ways the object could stand with the way it stands now.
 
     overhang_angle is in degrees from horizontal: flatter undersides need support.
@@ -77,6 +80,7 @@ def suggest(item: scene.PlateObject, overhang_angle: float = 45.0) -> Suggestion
     cosine = math.cos(math.radians(overhang_angle))
     rated = [_rate(down, triangles, normals, areas, cosine) for down in candidates]
     current = _rate(np.array([0.0, 0.0, -1.0]), triangles, normals, areas, cosine)
+    rated = [found for found in rated if found.height <= max_height]
     return Suggestion(min([current, *rated], key=lambda found: found.score), current)
 
 
@@ -84,8 +88,20 @@ def auto_orient(
     plate: scene.Plate, item: scene.PlateObject, overhang_angle: float = 45.0
 ) -> Suggestion:
     """Turn the object the best way if that is worth it, and keep it clear of the others."""
-    found = suggest(item, overhang_angle)
+    def fits() -> bool:
+        alone = scene.Plate(plate.bed, [item])
+        others = [o.outline() for o in plate.objects if o is not item]
+        return not alone.problems() and not any(
+            scene._collide(item.outline(), other) for other in others
+        )
+
+    found = suggest(item, overhang_angle, plate.bed.height)
     if found.better:
+        before = item.rotation, item.x, item.y
+        fitted = fits()
         item.lay_flat(np.array(found.best.down))
         plate.settle(item)
+        if fitted and not fits():  # never trade a printable plate for a better side
+            item.rotation, item.x, item.y = before
+            return Suggestion(found.current, found.current, blocked=True)
     return found

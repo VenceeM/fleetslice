@@ -58,7 +58,7 @@ def add_pictures(path: Path, plate: scene.Plate, colours: tuple[str, ...]) -> st
         colours = colours[:1]
     try:
         thumbnails.embed_plate(path, plate, colours)
-    except (OSError, package.PackageError) as error:
+    except Exception as error:  # a picture is never worth losing a finished slice over
         return f"The print file has no preview picture ({error}). It prints the same."
     return ""
 
