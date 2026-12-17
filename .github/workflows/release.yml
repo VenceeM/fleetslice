@@ -52,7 +52,12 @@ jobs:
           uv sync --locked
           version=()
           if [ "$GITHUB_REF_TYPE" = tag ]; then version=(--version "${GITHUB_REF_NAME#v}"); fi
-          uv run python packaging/build.py "${version[@]}"
+          if ! uv run python packaging/build.py "${version[@]}" > build.log 2>&1; then
+            cat build.log
+            tail -n 8 build.log | sed 's/^/::error::/'
+            exit 1
+          fi
+          cat build.log
 
       - name: Smoke test (Linux)
         if: runner.os == 'Linux'
@@ -64,7 +69,9 @@ jobs:
       # A system with a desktop's basics only: no GTK, no WebKit, no Qt, no Orca.
       - name: Smoke test on a clean Ubuntu (Linux)
         if: runner.os == 'Linux'
+        shell: bash
         run: |
+          trap 'code=$?; [ $code = 0 ] || tail -n 8 smoke.log | sed "s/^/::error::/"' EXIT
           docker run --rm -v "$PWD/dist/package/out:/package:ro" -v "$PWD/packaging:/test:ro" \
             ubuntu:24.04 bash -euc '
               apt-get update -qq
@@ -75,7 +82,7 @@ jobs:
                 libwayland-client0 libwayland-cursor0 libwayland-egl1 libwayland-server0 >/dev/null
               python3 /test/smoke.py /package/*.AppImage
               FLEETSLICE_SMOKE_QPA=xcb xvfb-run -a python3 /test/smoke.py /package/*.AppImage
-            '
+            ' 2>&1 | tee smoke.log
 
       - name: Smoke test of the installed program (Windows)
         if: runner.os == 'Windows'
