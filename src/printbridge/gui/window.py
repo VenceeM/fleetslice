@@ -86,6 +86,7 @@ class Window(Chrome, Files, Jobs, QMainWindow):
 
         self.show_tab(PREPARE)
         self.load_engine(self.settings.value("orca"))
+        self.mark_saved()
         self.refresh_scene()
         self.update_actions()
 
@@ -145,7 +146,11 @@ class Window(Chrome, Files, Jobs, QMainWindow):
 
     def invalidate(self, reason: str) -> None:
         """G-code made before a change must not be exported or uploaded by mistake."""
-        if self.result:
+        if self.slicer.busy:  # it is slicing what was there before the change
+            self.slicer.cancel()
+            self.say(reason)
+            self.update_actions()
+        elif self.result:
             self.set_result(None)
             self.say(reason)
 
@@ -303,6 +308,9 @@ class Window(Chrome, Files, Jobs, QMainWindow):
     # Closing
 
     def closeEvent(self, event) -> None:
+        if not self.confirm_close():
+            event.ignore()
+            return
         self.device.stop_watching()
         self.slicer.cancel()
         if self.sidebar.ready():

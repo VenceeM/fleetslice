@@ -174,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
                 watch(args)
             case "slice":
                 return 0 if slice_files(args) else 1
-    except (PrinterError, engine.EngineError, OSError) as error:
+    except (PrinterError, engine.EngineError, OSError, ValueError, TypeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

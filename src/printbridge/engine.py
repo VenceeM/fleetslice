@@ -9,7 +9,7 @@ from pathlib import Path
 
 from platformdirs import user_data_path
 
-from printbridge import scene
+from printbridge import checks, scene
 
 VENDOR = "Snapmaker"
 KINDS = ("machine", "process", "filament")
@@ -136,6 +136,9 @@ def slice_arguments(profiles: Profiles, job: Job, work: Path) -> list[str]:
         file.write_text(json.dumps(settings), encoding="utf-8")
         return str(file)
 
+    if plate:
+        _check_bed(profiles, job, process, plate)
+
     filaments = []
     for number, (name, colour) in enumerate(zip(job.filaments, job.colours, strict=True), 1):
         settings = profiles.resolve("filament", name)
@@ -149,6 +152,24 @@ def slice_arguments(profiles: Profiles, job: Job, work: Path) -> list[str]:
         "--outputdir", str(work),
         *model_arguments,
     ]
+
+
+def _check_bed(profiles: Profiles, job: Job, process: dict, plate: str) -> None:
+    """The engine would slice a material its plate cannot take with the bed off (M190 S0)."""
+    key = checks.PLATE_TEMPERATURES.get(plate)
+    if not key:
+        return
+    if isinstance(job.model, scene.Plate):
+        heads = scene.used_toolheads(job.model.objects, process)
+    else:
+        heads = [job.toolhead]
+    for head in heads:
+        if not 1 <= head <= len(job.filaments):
+            continue  # reported by the plate checks
+        name = job.filaments[head - 1]
+        value = profiles.resolve("filament", name).get(key)
+        if value and float(value[0]) <= 0:
+            raise EngineError(f"{name} cannot be printed on the {plate}; choose another plate")
 
 
 def _plate_arguments(job: Job, process: dict, work: Path) -> list[str]:

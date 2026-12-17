@@ -3,7 +3,7 @@
 import shutil
 from pathlib import Path
 
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from printbridge import mesh, presets
 from printbridge.gui.jobs import PREPARE
@@ -55,6 +55,7 @@ class Files:
     def new_plate(self) -> None:
         self.document.clear()
         self.project_path = None
+        self.mark_saved()
         self.say("New plate. Undo brings the objects back.")
 
     def choose_project(self) -> None:
@@ -74,7 +75,9 @@ class Files:
         problems = [f"{name} is not available" for name in self.sidebar.restore(project.settings)]
         self.objects.set_default_toolhead(self.sidebar.default_toolhead)
         problems += self.document.open_project(project)
-        self.project_path = path
+        # Saving over a project that loaded only in part would lose the rest of it.
+        self.project_path = None if problems else path
+        self.mark_saved()
         self.show_tab(PREPARE)
         self.say(f"Opened {path.name}. " + "; ".join(problems))
 
@@ -89,6 +92,9 @@ class Files:
             path = Path(chosen)
             if path.suffix.lower() != ".pbproj":
                 path = path.with_name(f"{path.name}.pbproj")
+                # The dialog only asked about the name as typed.
+                if path.exists() and not self._confirm(f"Replace {path.name}?"):
+                    return
         self.write_project(path)
 
     def write_project(self, path: Path) -> None:
@@ -98,7 +104,43 @@ class Files:
             self.say(str(error))
         else:
             self.project_path = path
+            self.mark_saved()
             self.say(f"Saved {path}. The project refers to the model files; keep them.")
+
+    def _confirm(self, question: str) -> bool:
+        answer = QMessageBox.question(self, "Save project", question)
+        return answer == QMessageBox.StandardButton.Yes
+
+    # Unsaved changes
+
+    def _state(self) -> tuple:
+        """What saving a project would keep. Settings count only for an open project;
+        otherwise they are restored on the next start anyway."""
+        project = self.document.project(None)
+        settings = None
+        if self.project_path and self.sidebar.ready():
+            settings = self.sidebar.current()
+        return project.models, project.objects, settings
+
+    def mark_saved(self) -> None:
+        self._saved = self._state()
+
+    def unsaved(self) -> bool:
+        return bool(self.document.plate.objects) and self._state() != self._saved
+
+    def confirm_close(self) -> bool:
+        """Ask what to do with unsaved changes. False keeps the window open."""
+        if not self.unsaved():
+            return True
+        buttons = QMessageBox.StandardButton
+        answer = QMessageBox.question(
+            self, "Unsaved changes", "Save the changes to the plate before closing?",
+            buttons.Save | buttons.Discard | buttons.Cancel, buttons.Save,
+        )
+        if answer == buttons.Save:
+            self.save_project()
+            return not self.unsaved()
+        return answer == buttons.Discard
 
     def export(self) -> None:
         if not self.result:
@@ -111,8 +153,14 @@ class Files:
             self.write_gcode(Path(path))
 
     def write_gcode(self, path: Path) -> None:
+        # Swapped into place, so a failed copy cannot leave half a print file.
+        partial = path.with_name(f".{path.name}.part")
         try:
-            shutil.copyfile(self.result.gcode, path)
+            try:
+                shutil.copyfile(self.result.gcode, partial)
+                partial.replace(path)
+            finally:
+                partial.unlink(missing_ok=True)
         except OSError as error:
             self.say(str(error))
         else:

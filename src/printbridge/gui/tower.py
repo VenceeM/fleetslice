@@ -23,8 +23,9 @@ class TowerDialog(QDialog):
         form = QFormLayout(self)
         self.toolhead = combo(tuple(f"{n}: {name}" for n, name in enumerate(filaments, 1)))
         form.addRow("Toolhead", self.toolhead)
-        self.start = QSpinBox(minimum=150, maximum=320, suffix=" °C")
-        self.stop = QSpinBox(minimum=150, maximum=320, suffix=" °C")
+        limits = {"minimum": calibration.COOLEST, "maximum": calibration.HOTTEST}
+        self.start = QSpinBox(**limits, suffix=" °C")
+        self.stop = QSpinBox(**limits, suffix=" °C")
         self.step = QSpinBox(minimum=1, maximum=50, suffix=" °C", value=5)
         form.addRow("Bottom level", self.start)
         form.addRow("Top level", self.stop)

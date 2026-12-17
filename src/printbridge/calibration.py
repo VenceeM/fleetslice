@@ -13,6 +13,7 @@ import numpy as np
 LEVEL_HEIGHT = 10.0  # mm per temperature
 _COLUMNS = (0.0, 8.0, 33.0, 41.0)  # two 8 mm posts with a 25 mm bridge between
 _DEPTH = 8.0
+COOLEST, HOTTEST = 150, 300  # °C; the U1's hot ends are rated to 300
 _BRIDGE = 1.0  # thickness of the slab closing each level
 _HEATER = re.compile(r"^(M10[49]\b[^;]*?\bS)(\d+)(.*)$")
 
@@ -86,8 +87,8 @@ def set_temperatures(
     Every heating command from the first layer on is rewritten to the level's value.
     Raises CalibrationError if the G-code is not this tower printed with one toolhead.
     """
-    if not values or not all(150 <= value <= 320 for value in values):
-        raise CalibrationError("temperatures must be between 150 and 320 °C")
+    if not values or not all(COOLEST <= value <= HOTTEST for value in values):
+        raise CalibrationError(f"temperatures must be between {COOLEST} and {HOTTEST} °C")
     output: list[str] = []
     tool = "0"
     level = -1
@@ -119,7 +120,7 @@ def set_temperatures(
             continue
         elif in_layers and level >= 0 and (match := _HEATER.match(line)):
             # Leave cool-downs and the end of the print alone.
-            if int(match[2]) >= 150:
+            if int(match[2]) >= COOLEST:
                 line = f"{match[1]}{values[level]}{match[3]}"
         output.append(line)
     expected = len(values) * level_height

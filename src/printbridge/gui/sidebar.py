@@ -66,6 +66,11 @@ FIELDS = (
 )
 
 
+# Settings without a widget that a warning's fix may change. Nothing else is taken from a
+# preset or project file: the engine would accept any setting, including custom G-code.
+_EXTRA_LIMITS = {"brim_width": (0.0, 100.0)}
+
+
 class Sidebar(QWidget):
     changed = Signal()  # any setting that affects the G-code
     printer_changed = Signal()
@@ -273,17 +278,30 @@ class Sidebar(QWidget):
         }
         return self._extra | changed
 
-    def apply(self, changes: dict[str, str]) -> None:
-        """Change process settings, as a warning's one-click fix does."""
+    def apply(self, changes: dict[str, str]) -> list[str]:
+        """Change process settings, as a warning's one-click fix does.
+
+        Returns the settings that were refused as unknown or invalid.
+        """
         specs = {spec.key: spec for spec in FIELDS}
+        refused = []
         self._loading = True
-        for key, value in changes.items():
-            if key in specs:
-                self._set(specs[key], value)
-            else:
-                self._extra[key] = value
-        self._loading = False
+        try:
+            for key, value in changes.items():
+                try:
+                    if key in specs:
+                        self._set(specs[key], value)
+                    else:
+                        low, high = _EXTRA_LIMITS[key]
+                        if not low <= float(value) <= high:
+                            raise ValueError(key)
+                        self._extra[key] = value
+                except (KeyError, ValueError, OverflowError):
+                    refused.append(key)
+        finally:
+            self._loading = False
         self._edited()
+        return refused
 
     def resolved_process(self) -> dict:
         return self.profiles.resolve("process", self.process.currentText()) | self.overrides()
@@ -344,13 +362,7 @@ class Sidebar(QWidget):
                 self._paint(index)
         self.default_toolhead = min(preset.toolhead, len(self.colours))
         self._loading = False
-        known = {spec.key: spec for spec in FIELDS}
-        try:
-            self.apply(dict(preset.overrides))
-        except ValueError:
-            self.load_process()
-            missing += [key for key in preset.overrides if key in known]
-        return missing
+        return missing + self.apply(dict(preset.overrides))
 
     def _refresh_presets(self, chosen: str = "") -> None:
         self.preset.clear()
@@ -376,6 +388,10 @@ class Sidebar(QWidget):
         name = name.strip()
         if not (accepted and name):
             return
+        if name in presets.load_presets():
+            answer = QMessageBox.question(self, "Save preset", f"Replace the preset “{name}”?")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         try:
             presets.save_preset(name, self.current())
         except OSError as error:

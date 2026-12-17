@@ -204,6 +204,16 @@ class PlateObject:
         self.mirrored = tuple(on != (i == axis) for i, on in enumerate(self.mirrored))
 
 
+def used_toolheads(objects: list[PlateObject], process: Mapping) -> list[int]:
+    """Toolheads that will print, counting from 1."""
+    used = {item.toolhead for item in objects}
+    if process.get("enable_support") == "1":
+        for key in ("support_filament", "support_interface_filament"):
+            if int(process.get(key, 0)):
+                used.add(int(process[key]))
+    return sorted(used)
+
+
 @dataclass
 class Plate:
     bed: Bed = field(default_factory=Bed)
@@ -317,11 +327,7 @@ class Plate:
     # Prime tower
 
     def _needs_tower(self, process: Mapping) -> bool:
-        used = {o.toolhead for o in self.objects}
-        if process.get("enable_support") == "1":
-            for key in ("support_filament", "support_interface_filament"):
-                if int(process.get(key, 0)):
-                    used.add(int(process[key]))
+        used = used_toolheads(self.objects, process)
         return len(used) > 1 and process.get("enable_prime_tower", "1") == "1"
 
     def _tower_side(self, process: Mapping) -> float:

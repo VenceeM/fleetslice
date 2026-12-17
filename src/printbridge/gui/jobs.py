@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QDialog
 
 from printbridge import calibration, engine, scene
 from printbridge.gui.slicing import Result
@@ -43,6 +43,10 @@ class Jobs:
     def start_slice(self, plate: scene.Plate, name: str, postprocess=None, overrides=None) -> None:
         if self.slicer.busy or not (self.executable and self.sidebar.ready()):
             return
+        # A value typed but not yet entered must be in this slice, not cancel it later.
+        focused = QApplication.focusWidget()
+        if isinstance(focused, QAbstractSpinBox):
+            focused.interpretText()
         current = self.sidebar.current()
         job = engine.Job(
             model=plate,

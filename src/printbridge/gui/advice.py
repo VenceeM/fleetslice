@@ -1,20 +1,10 @@
 """Everything worth telling the user about the plate before slicing."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 
 from printbridge import checks, scene
 
 LAYOUT = "layout"
-
-
-def used_toolheads(objects: Sequence[scene.PlateObject], process: Mapping) -> list[int]:
-    """Toolheads that will print, counting from 1."""
-    used = {item.toolhead for item in objects}
-    if process.get("enable_support") == "1":
-        for key in ("support_filament", "support_interface_filament"):
-            if int(process.get(key, 0)):
-                used.add(int(process[key]))
-    return sorted(used)
 
 
 def gather(
@@ -41,7 +31,7 @@ def gather(
         plate.tower_area(process)
     except ValueError as error:
         notices.append(checks.Notice(checks.ERROR, LAYOUT, str(error)))
-    heads = used_toolheads(plate.objects, process)
+    heads = scene.used_toolheads(plate.objects, process)
     notices += checks.check(None, bed, process, [filament(head) for head in heads], plate_type)
 
     settings = tuple(

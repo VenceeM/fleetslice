@@ -316,6 +316,8 @@ class DevicePage(QWidget):
             staging.cleanup()
             return
 
+        sliced = self.result
+
         def work() -> tuple[str, str]:
             try:
                 return "sent", connector.upload(copy, overwrite=overwrite)
@@ -332,7 +334,11 @@ class DevicePage(QWidget):
                 self.note(f"Uploaded {detail} to {name}. Start it at the printer when ready.")
             elif kind == "exists":
                 self.note(f"{file_name} is already on {name}.")
-                if not overwrite:
+                # Only offer to replace it with what was asked for in the first place.
+                unchanged = (self.result, self.chosen(), self.upload_name()) == (
+                    sliced, name, file_name,
+                )
+                if not overwrite and unchanged:
                     self._upload(overwrite=True)
             else:
                 self.note(detail)

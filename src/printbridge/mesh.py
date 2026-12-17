@@ -1,6 +1,8 @@
 """Read STL, OBJ and 3MF models as triangles shaped (faces, 3 corners, xyz), in mm."""
 
+import lzma
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree
@@ -13,6 +15,11 @@ _PRODUCTION_PATH = "{http://schemas.microsoft.com/3dmanufacturing/production/201
 _MAIN_MODEL = "3D/3dmodel.model"
 _UNITS = {"micron": 0.001, "millimeter": 1, "centimeter": 10,
           "inch": 25.4, "foot": 304.8, "meter": 1000}
+
+# Far beyond any printable model; they stop a damaged or hostile file from filling memory.
+MAX_BYTES = 512 * 1024 * 1024  # a file, or everything unpacked from a 3MF
+MAX_TRIANGLES = 10_000_000
+MAX_COORDINATE = 1e5  # mm
 
 _BINARY_FACE = np.dtype([("normal", "<f4", 3), ("corners", "<f4", (3, 3)), ("extra", "<u2")])
 
@@ -33,6 +40,8 @@ class Part:
 def load(path: Path) -> list[Part]:
     """Every object in an STL, OBJ or 3MF file, in the file's own coordinates."""
     suffix = path.suffix.lower()
+    if path.stat().st_size > MAX_BYTES:
+        raise MeshError(f"{path.name} is too large to open")
     if suffix == ".3mf":
         return _load_3mf(path)
     if suffix not in SUFFIXES:
@@ -85,7 +94,7 @@ def load_obj(path: Path) -> np.ndarray:
                 )
         points = np.array(vertices, np.float32).reshape(-1, 3)
         triangles = points[np.array(faces, np.int64).reshape(-1, 3)]
-    except (ValueError, IndexError) as error:
+    except (ValueError, IndexError, OverflowError) as error:
         raise MeshError(f"{path.name} is not a valid OBJ file") from error
     return _checked(triangles, path)
 
@@ -93,7 +102,7 @@ def load_obj(path: Path) -> np.ndarray:
 def _checked(triangles: np.ndarray, path: Path) -> np.ndarray:
     if not len(triangles):
         raise MeshError(f"{path.name} contains no triangles")
-    if not np.isfinite(triangles).all():
+    if not (np.isfinite(triangles).all() and np.abs(triangles).max() <= MAX_COORDINATE):
         raise MeshError(f"{path.name} contains invalid coordinates")
     return triangles
 
@@ -130,12 +139,20 @@ def _load_3mf(path: Path) -> list[Part]:
     try:
         with zipfile.ZipFile(path) as archive:
             return _read_3mf(archive, path)
-    except (zipfile.BadZipFile, ElementTree.ParseError, KeyError, ValueError, IndexError) as error:
+    except (
+        zipfile.BadZipFile, ElementTree.ParseError, zlib.error, lzma.LZMAError, EOFError,
+        KeyError, ValueError, TypeError, IndexError, OverflowError,
+        RuntimeError,  # an encrypted or unsupported archive
+    ) as error:
         raise MeshError(f"{path.name} is not a valid 3MF file") from error
 
 
 def _read_3mf(archive: zipfile.ZipFile, path: Path) -> list[Part]:
+    if sum(entry.file_size for entry in archive.infolist()) > MAX_BYTES:
+        raise MeshError(f"{path.name} is too large to open")
     models: dict[str, tuple[ElementTree.Element, dict]] = {}
+    budget = MAX_TRIANGLES  # components can repeat one mesh without limit
+    visits = 100_000
 
     def model(name: str) -> tuple[ElementTree.Element, dict]:
         if name not in models:
@@ -145,7 +162,9 @@ def _read_3mf(archive: zipfile.ZipFile, path: Path) -> list[Part]:
         return models[name]
 
     def meshes(name: str, object_id: str, matrix: np.ndarray, skip: set[str], depth: int):
-        if depth > 16:
+        nonlocal budget, visits
+        visits -= 1
+        if depth > 16 or visits < 0:
             raise ValueError("components nest too deeply")
         node = model(name)[1][object_id]
         mesh_node = node.find(f"{_CORE}mesh")
@@ -160,6 +179,9 @@ def _read_3mf(archive: zipfile.ZipFile, path: Path) -> list[Part]:
             ).reshape(-1, 3)
             if len(faces) and faces.min() < 0:
                 raise IndexError("negative vertex index")
+            budget -= len(faces)
+            if budget < 0:
+                raise MeshError(f"{path.name} has too many triangles to open")
             triangles = (points @ matrix[:3, :3] + matrix[3, :3])[faces]
             # A mirroring transform turns faces inside out unless the winding flips too.
             yield triangles[:, ::-1] if np.linalg.det(matrix[:3, :3]) < 0 else triangles

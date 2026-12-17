@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from printbridge import config
+from printbridge import config, scene
 from printbridge.costs import Prices
 
 
@@ -120,7 +120,7 @@ def load_project(path: Path) -> Project:
         raise PresetError(f"{path.name}: the model list is damaged")
     try:
         objects = tuple(_placement(item, len(models)) for item in data.get("objects", []))
-    except (KeyError, TypeError, ValueError) as error:
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
         raise PresetError(f"{path.name}: the object layout is damaged") from error
     return Project(
         _preset(data.get("settings")), tuple(path.parent / model for model in models), objects
@@ -149,8 +149,9 @@ def _placement(fields, models: int) -> Placement:
     if not (
         0 <= placement.model < models
         and placement.part >= 0
-        and all(math.isfinite(value) for value in numbers)
+        and all(math.isfinite(value) and abs(value) <= 1e5 for value in numbers)
         and min(placement.scale) > 0
+        and 1 <= placement.toolhead <= scene.TOOLHEADS
     ):
         raise ValueError("placement")
     return placement

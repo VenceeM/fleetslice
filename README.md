@@ -43,7 +43,9 @@ Install [uv](https://docs.astral.sh/uv/) first. If Orca is not found, use "Locat
 - Named setting presets; the last settings are restored on start.
 - Projects (`.pbproj`) keep the settings and layout. They refer to the model files rather than
   containing them, so keep those files.
-- Calibration menu: a temperature tower. It is sliced on its own plate; your objects are left
+- Closing with unsaved changes to the plate asks whether to save them.
+- Slicing is refused if a material's bed temperature is 0 °C on the chosen plate.
+- Calibration menu: a temperature tower (150 to 300 °C). It is sliced on its own plate; your objects are left
   alone, and what you preview, export and upload is the G-code with the temperatures set.
 
 Press F1 in the window for the keyboard and mouse controls.
@@ -65,7 +67,12 @@ Defaults are the U1 with 0.4 mm nozzles: 0.20mm Standard, Generic PLA, Textured 
 - Only the process settings shown can be edited; there is no per-object process setting, support
   painting, cutting or mesh repair. Do those in Orca.
 - Slicing very large meshes pauses the window briefly while the plate is written out.
-- Closing the window does not ask about unsaved layouts.
+- The prime tower can be printed faster than a filament's maximum volumetric speed (seen: 20
+  against 12 mm³/s for PLA). That is how the engine builds it.
+- The U1 start G-code from Snapmaker feeds and calibrates all four toolheads, even for a
+  one-colour print.
+- Presets and projects keep only the settings the window can change.
+- Closing the window stops an upload that is still running.
 
 ## Command line
 
