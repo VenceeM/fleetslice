@@ -37,7 +37,7 @@ def test_waits_until_a_file_stops_changing(tmp_path):
     (watch.folder / "notes.txt").write_text("x")
     file.write_text("G28\n")
     assert watch.poll(0) == []
-    file.write_text("G28\nG1\n")
+    file.write_bytes(b"G28\nG1\n")
     assert watch.poll(4) == []
     assert watch.poll(8) == []
     assert [e.kind for e in watch.poll(9)] == ["uploaded"]
