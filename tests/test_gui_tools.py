@@ -3,6 +3,7 @@
 import os
 import tempfile
 import time
+import zipfile
 
 import numpy as np
 import pytest
@@ -312,5 +313,54 @@ def test_print_dialog_checks_then_sends_without_starting(window, application, tm
     pump(application, lambda: sent)
     assert sent == [("plate.gcode", False)]
     pump(application, lambda: "Nothing has started" in dialog.message.text())
+    result.discard()
+    dialog.workers.deleteLater()
+
+
+def test_send_and_start_asks_first_and_picks_the_slot(window, application, tmp_path, monkeypatch):
+    from fleetslice import config
+    from fleetslice.connectors import Status
+    from fleetslice.gui import print_dialog
+    from fleetslice.gui.print_dialog import PrintDialog
+    from fleetslice.gui.slicing import Result
+
+    started = []
+
+    class Fake:
+        def status(self):
+            return Status("standby", None, 0.0, ())
+
+        def filaments(self):
+            return [Filament("PETG"), Filament("PLA"), Filament("PLA")]
+
+        def upload(self, path, *, overwrite=False):
+            return path.name
+
+        def start(self, name, *, slots=None):
+            started.append((name, slots))
+
+    config.save({"mini": config.Printer("bambu", "bambu://10.0.0.5", "bblp", "1234",
+                                        serial="0309CA", model="Bambu Lab P2S")})
+    window.device.monitor.connect_printer = lambda printer: Fake()
+    package_file = tmp_path / "plate.gcode.3mf"
+    with zipfile.ZipFile(package_file, "w") as archive:
+        archive.writestr("Metadata/plate_1.gcode", "G28\n")
+    result = Result(package_file, None, "plate.gcode.3mf", ("#FFFFFF",),
+                    tempfile.TemporaryDirectory())
+    dialog = PrintDialog(window, result, ["PLA"], [1])
+    pump(application, lambda: dialog.snapshot is not None)
+    assert [dialog.slot.itemText(i) for i in range(dialog.slot.count())] == [
+        "Slot 2: PLA", "Slot 3: PLA"]
+    dialog.clear.setChecked(True)
+    assert dialog.start_button.isEnabled()
+    monkeypatch.setattr(PrintDialog, "_confirm_start", lambda self, name, slot: False)
+    dialog.send(start=True)
+    assert started == []  # said no: nothing was sent
+    monkeypatch.setattr(PrintDialog, "_confirm_start", lambda self, name, slot: True)
+    dialog.slot.setCurrentIndex(1)
+    dialog.send(start=True)
+    pump(application, lambda: started)
+    assert started == [("plate.gcode.3mf", {1: 3})]
+    assert print_dialog  # module imported for the patch above
     result.discard()
     dialog.workers.deleteLater()

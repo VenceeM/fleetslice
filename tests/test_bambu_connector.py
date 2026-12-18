@@ -174,6 +174,18 @@ def test_start_on_a_p2s_with_an_ams(printer):
     assert (sent["use_ams"], sent["ams_mapping"]) == (True, [0, 1, 2, 3])
 
 
+def test_start_takes_a_chosen_slot_for_the_files_filament(printer):
+    trays = [{"id": str(n), "tray_type": "PETG" if n == 0 else "PLA"} for n in range(4)]
+    printer.report = report(ams={"ams": [{"id": "0", "tray": trays}], "tray_exist_bits": "f"})
+    connector(printer, model="Bambu Lab P2S").start("cube.gcode.3mf", slots={1: 2})
+    (sent,) = printer.commands()
+    assert sent["ams_mapping"] == [1]  # the file's only filament comes from slot 2
+    printer.report = report(ams={"ams": [{"id": "0", "tray": trays}], "tray_exist_bits": "f"})
+    with pytest.raises(NotSent, match="does not exist"):
+        connector(printer, model="Bambu Lab P2S").start("cube.gcode.3mf", slots={1: 9})
+    assert len(printer.commands()) == 1  # only the first start was sent
+
+
 @pytest.mark.parametrize("fields, why", [
     ({"gcode_state": "RUNNING"}, "not idle"),
     ({"gcode_state": "WHAT"}, "not idle"),

@@ -167,7 +167,7 @@ class Files:
         for head in self.model_heads():
             kinds = self.sidebar.resolved_filament(head).get("filament_type") or [""]
             materials.append(str(kinds[0]))
-        PrintDialog(self, self.result, materials).exec()
+        PrintDialog(self, self.result, materials, list(self.model_heads())).exec()
 
     def export(self) -> None:
         if not self.result:

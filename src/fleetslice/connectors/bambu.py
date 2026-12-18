@@ -10,6 +10,7 @@ github.com/greghesp/ha-bambulab, and has not been tried on a printer.
 import ftplib
 import re
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -255,7 +256,9 @@ class Bambu:
             raise NotSent(DEVELOPER_MODE)
         return held, report
 
-    def start(self, name: str) -> None:
+    def start(self, name: str, *, slots: Mapping[int, int] | None = None) -> None:
+        """Print a stored file. slots says which AMS slot (from 1) each filament number of the
+        file is taken from; left out, filament n comes from slot n."""
         where = FILE_URLS.get(self.model)
         if where is None:
             raise NotSent("set the printer's model to Bambu Lab A1 mini, P1S or P2S")
@@ -266,14 +269,22 @@ class Bambu:
         if state not in IDLE_STATES:
             raise NotSent(f"the printer is {state}, not idle")
         try:
-            slots = filaments_of(report)
+            slots_held = filaments_of(report)
         except (ValueError, TypeError, KeyError, AttributeError) as error:
             raise NotSent(f"{self.host} sent a filament list that cannot be read") from error
-        if slots is None:
+        if slots_held is None:
             raise NotSent("the printer did not say whether it has an AMS")
         # The same test as filaments_of, so the slot printed from is the one that was checked.
         use_ams = bool(_ams_units(report.get("ams") or {}))
         stem = name[: -len(package.SUFFIX)]
+        mapping = list(range(len(slots_held))) if use_ams else [-1]
+        if slots and use_ams:
+            if any(not 1 <= slot <= len(slots_held) or not 1 <= wanted
+                   for wanted, slot in slots.items()):
+                raise NotSent("that filament slot does not exist on this printer")
+            mapping = [-1] * max(slots)
+            for wanted, slot in slots.items():
+                mapping[wanted - 1] = slot - 1
         number = held.command("print", {
             "command": "project_file",
             "param": package.PLATE,
@@ -291,7 +302,7 @@ class Bambu:
             "layer_inspect": True,
             "use_ams": use_ams,
             # Filament n of the file comes from AMS slot n, as the queue checked it.
-            "ams_mapping": list(range(len(slots))) if use_ams else [-1],
+            "ams_mapping": mapping,
         })
 
         def under_way() -> bool:
