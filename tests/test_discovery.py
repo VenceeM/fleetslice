@@ -108,5 +108,9 @@ def test_a_bambu_in_lan_mode_is_found_by_its_certificate(monkeypatch):
     monkeypatch.setattr(discovery.socket, "create_connection", lambda *a, **k: Raw())
     found = discovery.bambu_from_certificate("192.168.1.50")
     assert (found.serial, found.model) == ("03019A123456789", "Bambu Lab A1 mini")
+    # As in a real certificate: the next field's tag byte ("0") follows the serial directly.
+    monkeypatch.setattr(Secure, "getpeercert",
+                        lambda self, binary_form=False: b"\x0c\x0f0309CA4718002480\x82")
+    assert discovery.bambu_from_certificate("192.168.1.50").serial == "0309CA471800248"
     monkeypatch.setattr(Secure, "getpeercert", lambda self, binary_form=False: b"no serial here")
     assert discovery.bambu_from_certificate("192.168.1.50") is None

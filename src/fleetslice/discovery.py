@@ -31,7 +31,9 @@ _OTHER_BAMBU = {"N2S": "A1", "C11": "P1P", "BL-P001": "X1 Carbon", "BL-P002": "X
                 "C13": "X1E", "O1D": "H2D"}
 # The first three characters of a serial number tell the model (community lists; P2S unconfirmed).
 SERIAL_PREFIXES = {"030": "Bambu Lab A1 mini", "01P": "Bambu Lab P1S", "22E": "Bambu Lab P2S"}
-_SERIAL = re.compile(rb"(?<![0-9A-Za-z])[0-9][0-9A-Z]{2}[0-9A-Z]{12}(?![0-9A-Za-z])")
+# A text field of 15 characters in the certificate (its length byte comes first), not a run of
+# letters: the next field's first byte can itself look like a letter.
+_SERIAL = re.compile(rb"[\x0c\x13]\x0f([0-9][0-9A-Z]{14})")
 _SSDP = ("239.255.255.250", 1990)
 _SEARCH = (b"M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1990\r\nMAN: \"ssdp:discover\"\r\n"
            b"MX: 2\r\nST: urn:bambulab-com:device:3dprinter:1\r\n\r\n")
@@ -154,7 +156,7 @@ def bambu_from_certificate(host: str) -> Found | None:
     match = _SERIAL.search(der)
     if not match:
         return None
-    serial = match[0].decode("ascii")
+    serial = match[1].decode("ascii")
     model = SERIAL_PREFIXES.get(serial[:3])
     return Found("bambu", host, "", model, serial, model or "Bambu Lab (model not recognised)")
 
