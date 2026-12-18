@@ -49,6 +49,14 @@ class Chrome:
         self.duplicate_action = self._action("Duplicate", document.duplicate, "Ctrl+D")
         self.delete_action = self._action("Delete", document.delete, key.Delete)
         self.delete_action.setShortcuts([QKeySequence("Del"), QKeySequence("Backspace")])
+        self.prepare_action = self._action(
+            "Auto prepare: repair, turn and arrange everything", self.auto_prepare, "Shift+A"
+        )
+        self.auto_action = self._action(
+            "Prepare automatically when models are added",
+            lambda: self.set_auto_prepare(not self.auto_action.isChecked()),
+        )
+        self.auto_action.setCheckable(True)
         self.arrange_action = self._action("Arrange", self.arrange, "A")
         self.flat_action = self._action("Lay flat on a face", self.toggle_flat, "F")
         self.flat_action.setCheckable(True)
@@ -129,7 +137,7 @@ class Chrome:
         file_menu.menu().insertMenu(self.open_project_action, self.recent_menu)
         bar.addWidget(file_menu)
         bar.addWidget(self._menu("View ▾", [
-            self.simple_action, self.light_action, None,
+            self.simple_action, self.light_action, self.auto_action, None,
             self.spools_action, self.statistics_action,
         ]))
         bar.addWidget(self._menu("Calibration ▾", [self.tower_action]))
@@ -160,6 +168,7 @@ class Chrome:
         bar.setContentsMargins(8, 3, 8, 3)
         self.edit_tools = [
             self._tool(self.add_action, "+ Add"),
+            self._tool(self.prepare_action, "Auto prepare"),
             self._tool(self.arrange_action, "Arrange"),
             self._tool(self.flat_action, "Lay flat"),
             self._tool(self.paint_action, "Paint"),

@@ -103,6 +103,7 @@ class Window(Comfort, Chrome, Files, Jobs, ModelTools, QMainWindow):
         self.load_engine(self.settings.value("orca"))
         self.light_action.setChecked(self.settings.value("theme") == "light")
         self.set_simple(str(self.settings.value("simple", "false")).lower() == "true")
+        self.set_auto_prepare(str(self.settings.value("auto_prepare", "false")).lower() == "true")
         self.recent_changed()
         self.mark_saved()
         self.refresh_scene()
@@ -273,6 +274,8 @@ class Window(Comfort, Chrome, Files, Jobs, ModelTools, QMainWindow):
             (self.duplicate_action, preparing and chosen),
             (self.delete_action, preparing and chosen),
             (self.arrange_action, preparing and bool(document.plate.objects)),
+            (self.prepare_action, preparing and bool(document.plate.objects)
+             and not self.working),
             (self.flat_action, preparing and bool(document.plate.objects)),
             (self.paint_action, preparing and bool(document.plate.objects)
              and document.plate.bed.toolheads > 1),

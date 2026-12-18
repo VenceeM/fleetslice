@@ -142,6 +142,10 @@ class Comfort:
 
     # Looks
 
+    def set_auto_prepare(self, on: bool) -> None:
+        self.settings.setValue("auto_prepare", on)
+        self.auto_action.setChecked(on)
+
     def set_simple(self, simple: bool) -> None:
         self.settings.setValue("simple", simple)
         self.simple_action.setChecked(simple)

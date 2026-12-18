@@ -93,6 +93,44 @@ def test_repair_leaves_a_model_edited_meanwhile(window, application, monkeypatch
     assert len(item.triangles) == 11 and "left alone" in window.reports[-1]
 
 
+@pytest.mark.parametrize("big", [False, True])
+def test_auto_prepare_repairs_turns_and_arranges_everything_in_one_undo(
+    window, application, monkeypatch, big
+):
+    from fleetslice.gui import model_tools
+
+    if big:
+        monkeypatch.setattr(model_tools, "BIG", 1)
+    flat = add(window, box(2, 30, 40))
+    holed = add(window, box()[:-1])
+    holed.x, holed.y = flat.x, flat.y  # on top of each other
+    window.auto_prepare()
+    pump(application, lambda: not window.working)
+    assert flat.size[2] == pytest.approx(2, abs=0.01)
+    assert len(holed.triangles) == 12
+    assert not window.document.plate.problems()
+    assert "repaired 1, turned 1, arranged" in window.message.text()
+    window.document.undo()
+    back = window.document.plate.objects
+    assert back[0].size[2] == pytest.approx(40, abs=0.01) and len(back[1].triangles) == 11
+
+
+def test_adding_models_prepares_the_plate_only_when_the_switch_is_on(window, tmp_path):
+    lines = ["solid s"]
+    for a, b, c in box(2, 30, 40):
+        lines += ["facet normal 0 0 0", "outer loop"]
+        lines += [f"vertex {x} {y} {z}" for x, y, z in (a, b, c)] + ["endloop", "endfacet"]
+    path = tmp_path / "plate.stl"
+    path.write_text("\n".join([*lines, "endsolid s"]))
+    window.open_paths([path])
+    assert window.document.plate.objects[0].size[2] == pytest.approx(40, abs=0.01)
+    window.new_plate()
+    window.set_auto_prepare(True)
+    assert window.auto_action.isChecked()
+    window.open_paths([path])
+    assert window.document.plate.objects[0].size[2] == pytest.approx(2, abs=0.01)
+
+
 def test_auto_orient_lays_a_plate_down_and_explains(window):
     item = add(window, box(2, 30, 40))
     window.auto_orient_selected()
@@ -205,3 +243,21 @@ def test_editing_a_spool_name_leaves_its_weight_alone(application, tmp_path, mon
     panel.edit()
     found = store.load().spools[spool.id]
     assert (found.name, found.remaining) == ("Crimson", 512.37)
+
+
+def test_found_printer_fills_in_the_add_dialog(application, tmp_path, monkeypatch):
+    from fleetslice import discovery
+    from fleetslice.gui.printer_dialog import PrinterDialog
+
+    monkeypatch.setenv("FLEETSLICE_CONFIG", str(tmp_path / "printers.json"))
+    mini = discovery.Found("bambu", "192.168.1.50", "Desk mini", "Bambu Lab A1 mini",
+                           "0309DA1", "Bambu Lab A1 mini")
+    monkeypatch.setattr(discovery, "discover", lambda: [mini])
+    dialog = PrinterDialog()
+    dialog.find_printers()
+    pump(application, lambda: dialog.found_list.count() > 0)
+    dialog._use_found(1)
+    assert (dialog.kind.currentText(), dialog.address.text()) == ("bambu", "192.168.1.50")
+    assert dialog.serial.text() == "0309DA1" and dialog.model.currentText() == mini.model
+    assert dialog.name.text() == "desk-mini" and "access code" in dialog.message.text()
+    dialog.workers.deleteLater()

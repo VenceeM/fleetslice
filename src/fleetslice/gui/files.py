@@ -45,6 +45,8 @@ class Files:
             self.show_tab(PREPARE)
             names = ", ".join(item.name for item in added[:4])
             self.say(f"Added {names}{'…' if len(added) > 4 else ''}.")
+            if self.auto_action.isChecked():
+                self.auto_prepare()
         if failed:
             self.say(" ".join(failed))
 

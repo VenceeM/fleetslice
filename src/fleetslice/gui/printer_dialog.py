@@ -1,6 +1,7 @@
 """Adding a printer, or changing a saved one."""
 
 from dataclasses import replace
+from urllib.parse import urlsplit
 
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
@@ -14,7 +15,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from fleetslice import automation, config
+from fleetslice import automation, config, discovery
 from fleetslice.connectors import CONNECTORS, Filament, PrinterError
 from fleetslice.gui.widgets import button, combo, hint, swatch_style
 from fleetslice.gui.workers import Workers
@@ -60,6 +61,15 @@ class PrinterDialog(QDialog):
         column = QVBoxLayout(self)
         form = self.form = QFormLayout()
         column.addLayout(form)
+
+        self.found: list[discovery.Found] = []
+        if not self.editing:
+            self.find_button = button("Find printers on my network", self.find_printers)
+            self.found_list = combo()
+            self.found_list.setVisible(False)
+            self.found_list.activated.connect(self._use_found)
+            form.addRow(self.find_button)
+            form.addRow(self.found_list)
 
         self.name = QLineEdit(name or "", placeholderText="u1")
         self.name.setReadOnly(bool(self.editing))
@@ -129,6 +139,59 @@ class PrinterDialog(QDialog):
             self.nozzles.setText(", ".join(f"{n:g}" for n in self.old.nozzles))
         self.kind.currentTextChanged.connect(lambda _: self._kind_changed())
         self._kind_changed()
+
+    def find_printers(self) -> None:
+        """Look for printers on this network, then offer the ones that are not saved yet."""
+        self.find_button.setEnabled(False)
+        self.found_list.setVisible(False)
+        self.message.setText("Looking for printers on this network… (a few seconds)")
+
+        def done(printers: list[discovery.Found]) -> None:
+            self.find_button.setEnabled(True)
+            try:
+                saved = {urlsplit(p.url).hostname for p in config.load().values()}
+            except (OSError, ValueError, TypeError):
+                saved = set()
+            self.found = [p for p in printers if p.host not in saved]
+            if not self.found:
+                self.message.setText(
+                    "No new printer found. Check that it is on and on the same Wi-Fi or "
+                    "network as this computer, then try again or type its address. Bambu Lab "
+                    "printers must have LAN Only mode on."
+                    + (f" {len(printers)} already saved." if printers else "")
+                )
+                return
+            self.found_list.clear()
+            self.found_list.addItem(f"Found {len(self.found)}: choose one…")
+            self.found_list.addItems([p.label() for p in self.found])
+            self.found_list.setVisible(True)
+            self.message.setText("Choose a printer to fill in what is known about it.")
+
+        def failed(error: Exception) -> None:
+            self.find_button.setEnabled(True)
+            self.message.setText(f"The search did not work: {error}")
+
+        self.workers.run(discovery.discover, done, failed)
+
+    def _use_found(self, index: int) -> None:
+        if index < 1:
+            return
+        printer = self.found[index - 1]
+        self.kind.setCurrentText(printer.kind)  # clears the secret and sets the model default
+        self.address.setText(printer.host)
+        if not self.name.text().strip():
+            slug = "".join(c if c.isalnum() else "-" for c in (printer.name or printer.kind))
+            self.name.setText(slug.strip("-").lower() or printer.kind)
+        if printer.serial:
+            self.serial.setText(printer.serial)
+        if printer.model:
+            self.model.setCurrentText(printer.model)
+        need = {"bambu": "its access code", "octoprint": "its API key",
+                "prusalink": "its user and password"}.get(printer.kind)
+        self.message.setText(
+            f"Filled in {printer.label()}."
+            + (f" Now enter {need}, then Save." if need else " Press Save to test and add it.")
+        )
 
     def _kind_changed(self) -> None:
         kind = self.kind.currentText()

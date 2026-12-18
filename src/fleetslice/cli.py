@@ -291,6 +291,7 @@ def parser() -> argparse.ArgumentParser:
     add_cmd.add_argument("--model", help='e.g. "Bambu Lab A1 mini"; needed for Bambu Lab')
 
     commands.add_parser("list", help="show saved printers")
+    commands.add_parser("discover", help="look for printers on this network")
 
     status_cmd = commands.add_parser("status", help="show what a printer is doing")
     status_cmd.add_argument("name")
@@ -336,6 +337,15 @@ def main(argv: list[str] | None = None) -> int:
             case "list":
                 for name, printer in config.load().items():
                     print(f"{name}\t{printer.kind}\t{printer.url}")
+            case "discover":
+                from fleetslice import discovery
+
+                found = discovery.discover()
+                for printer in found:
+                    print(f"{printer.kind}\t{printer.host}\t{printer.label()}"
+                          + (f"\tserial {printer.serial}" if printer.serial else ""))
+                if not found:
+                    print("No printer found on this network.")
             case "status":
                 show_status(args.name)
             case "upload":

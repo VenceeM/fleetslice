@@ -5,7 +5,7 @@ from dataclasses import replace
 
 from PySide6.QtWidgets import QMessageBox
 
-from fleetslice import checks, mesh, orient, repair, scene
+from fleetslice import checks, mesh, orient, prepare, repair, scene
 
 BIG = 20_000  # triangles; from here on the work goes to a thread so the window stays usable
 
@@ -60,6 +60,43 @@ class ModelTools:
 
         size = sum(len(item.triangles) for item in items)
         self._work_on("Repairing", size, work, done)
+
+    def auto_prepare(self) -> None:
+        """Repair, turn and arrange every object on the plate, as one undoable step."""
+        plate = self.document.plate
+        if not plate.objects or self.working or self.slicer.busy:
+            return
+        self.set_painting(False)
+        copy = scene.Plate(plate.bed, [replace(o) for o in plate.objects])
+        jobs = [(item, self._pose(item), item.paint, mine)
+                for item, mine in zip(plate.objects, copy.objects, strict=True)]
+        bed, process = plate.bed, self.process_settings()
+
+        def angle(item: scene.PlateObject) -> float:
+            return float(item.settings.get(
+                "support_threshold_angle", process.get("support_threshold_angle", 45)
+            ) or 0) or 45.0
+
+        def done(outcome: prepare.Outcome) -> None:
+            now = self.document.plate
+            if now.bed != bed or any(
+                item not in now.objects or self._pose(item) != pose or item.paint is not codes
+                for item, pose, codes, _ in jobs
+            ) or len(now.objects) != len(jobs):
+                self.say("The plate changed meanwhile; nothing was moved. Try Auto prepare again.")
+                return
+            with self.document.editing():
+                for item, _, _, mine in jobs:
+                    item.triangles, item.paint = mine.triangles, mine.paint
+                    item.source, item.cuts = mine.source, mine.cuts
+                    item.rotation, item.x, item.y = mine.rotation, mine.x, mine.y
+                    item._cache = item._adjacency = None
+            self.say(" ".join(outcome.lines()) + " Undo puts everything back.")
+
+        size = sum(len(item.triangles) for item in plate.objects)
+        self._work_on(
+            "Preparing the plate", size, lambda: prepare.prepare(copy, process, angle), done
+        )
 
     def auto_orient_selected(self) -> None:
         item = self.document.selected
