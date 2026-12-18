@@ -130,6 +130,8 @@ class PrintDialog(QDialog):
             self.state.setText(f"{name} is {_STATE_NAMES.get(snapshot.state, snapshot.state)}.")
             advice, _ = filament_advice(self.needs, snapshot.filaments, bambu)
             self.filament.setText(advice)
+            self.filament.setMinimumHeight(self.filament.fontMetrics().lineSpacing()
+                                           * (advice.count("\n") + 2))
             where = "the printer's screen"
             self.next_steps.setText(
                 f"After sending: on {where}, open the file list, choose “{self._remote()}”, "
@@ -137,6 +139,7 @@ class PrintDialog(QDialog):
                 + "and start it. Watch the first layer."
             )
         self._update()
+        self.adjustSize()
 
     def _remote(self) -> str:
         return Path(self.result.name).name
