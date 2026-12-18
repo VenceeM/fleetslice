@@ -2,15 +2,18 @@
 
 * Bambu Lab printers announce themselves with SSDP "NOTIFY" messages (broadcast to UDP port 2021,
   multicast to 239.255.255.250:1990) while LAN mode is available; the serial number is in USN.
-* Klipper (Moonraker), OctoPrint and PrusaLink printers are found by asking the other addresses of
-  this computer's own /24 network (private ranges only) for their web API.
+* Other addresses of this computer's own /24 network (private ranges only) are asked: a Bambu Lab
+  printer in LAN mode shows its serial number in its certificate on port 8883, and Klipper
+  (Moonraker), OctoPrint and PrusaLink printers answer on their web API.
 
 Nothing is sent beyond a few small GET requests and one SSDP search. Model codes of Bambu Lab
 printers come from community lists; an unknown code is shown as it is.
 """
 
 import ipaddress
+import re
 import socket
+import ssl
 import struct
 import time
 from collections.abc import Callable
@@ -26,6 +29,9 @@ BAMBU_MODELS = {  # DevModel.bambu.com -> the names used in Fleetslice
 }
 _OTHER_BAMBU = {"N2S": "A1", "C11": "P1P", "BL-P001": "X1 Carbon", "BL-P002": "X1",
                 "C13": "X1E", "O1D": "H2D"}
+# The first three characters of a serial number tell the model (community lists; P2S unconfirmed).
+SERIAL_PREFIXES = {"030": "Bambu Lab A1 mini", "01P": "Bambu Lab P1S", "22E": "Bambu Lab P2S"}
+_SERIAL = re.compile(rb"(?<![0-9A-Za-z])[0-9][0-9A-Z]{2}[0-9A-Z]{12}(?![0-9A-Za-z])")
 _SSDP = ("239.255.255.250", 1990)
 _SEARCH = (b"M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1990\r\nMAN: \"ssdp:discover\"\r\n"
            b"MX: 2\r\nST: urn:bambulab-com:device:3dprinter:1\r\n\r\n")
@@ -133,6 +139,26 @@ def _is_open(host: str, port: int) -> bool:
         return False
 
 
+def bambu_from_certificate(host: str) -> Found | None:
+    """A Bambu Lab printer in LAN mode answers on port 8883 with a certificate that holds its
+    serial number. Only the handshake is made: no password or message is sent."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    try:
+        with socket.create_connection((host, 8883), timeout=2) as raw:
+            with context.wrap_socket(raw) as secure:
+                der = secure.getpeercert(binary_form=True) or b""
+    except (OSError, ValueError):
+        return None
+    match = _SERIAL.search(der)
+    if not match:
+        return None
+    serial = match[0].decode("ascii")
+    model = SERIAL_PREFIXES.get(serial[:3])
+    return Found("bambu", host, "", model, serial, model or "Bambu Lab (model not recognised)")
+
+
 def identify(host: str, client: httpx.Client, ports=(7125, 80, 5000)) -> Found | None:
     """What kind of printer server answers at host, if any. Only GET requests are sent."""
     for port in ports:
@@ -166,10 +192,13 @@ def scan_network(
     *,
     is_open: Callable[[str, int], bool] = _is_open,
     client: httpx.Client | None = None,
+    read_bambu: Callable[[str], Found | None] = bambu_from_certificate,
 ) -> list[Found]:
     own = client or httpx.Client(timeout=1.5, follow_redirects=False)
 
     def look(host: str) -> Found | None:
+        if is_open(host, 8883) and (printer := read_bambu(host)):
+            return printer
         ports = [port for port in (7125, 80, 5000) if is_open(host, port)]
         return identify(host, own, ports) if ports else None
 

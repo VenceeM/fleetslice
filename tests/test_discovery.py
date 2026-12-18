@@ -82,3 +82,31 @@ def test_only_private_networks_are_scanned(monkeypatch):
     for ip, count in (("192.168.1.20", 253), ("8.8.8.8", 0), ("169.254.3.3", 0)):
         monkeypatch.setattr(discovery.socket, "socket", lambda *_, ip=ip: Sock(ip))
         assert len(discovery.own_network_hosts()) == count
+
+
+def test_a_bambu_in_lan_mode_is_found_by_its_certificate(monkeypatch):
+    class Secure:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def getpeercert(self, binary_form=False):
+            return b"0\x82CN\x0c\x0f03019A123456789 more"
+
+    class Context:
+        check_hostname = verify_mode = None
+
+        def wrap_socket(self, raw):
+            return Secure()
+
+    class Raw(Secure):
+        pass
+
+    monkeypatch.setattr(discovery.ssl, "SSLContext", lambda *_: Context())
+    monkeypatch.setattr(discovery.socket, "create_connection", lambda *a, **k: Raw())
+    found = discovery.bambu_from_certificate("192.168.1.50")
+    assert (found.serial, found.model) == ("03019A123456789", "Bambu Lab A1 mini")
+    monkeypatch.setattr(Secure, "getpeercert", lambda self, binary_form=False: b"no serial here")
+    assert discovery.bambu_from_certificate("192.168.1.50") is None
