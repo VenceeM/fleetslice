@@ -268,6 +268,7 @@ class Window(Comfort, Chrome, Files, Jobs, ModelTools, QMainWindow):
             (self.save_project_action, not busy and bool(document.plate.objects)),
             (self.save_as_action, not busy and bool(document.plate.objects)),
             (self.export_action, self.result is not None),
+            (self.print_action, self.result is not None and not busy),
             (self.engine_action, not busy),
             (self.undo_action, not busy and document.can_undo()),
             (self.redo_action, not busy and document.can_redo()),

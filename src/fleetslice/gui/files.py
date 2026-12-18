@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 from fleetslice import mesh, package, presets
 from fleetslice.gui import recent
 from fleetslice.gui.jobs import PREPARE
+from fleetslice.gui.print_dialog import PrintDialog
 
 MODEL_FILTER = "Models (*.stl *.obj *.3mf *.STL *.OBJ *.3MF)"
 PROJECT_FILTER = "fleetslice project (*.fleetslice)"
@@ -157,6 +158,16 @@ class Files:
             self.save_project()
             return not self.unsaved()
         return answer == buttons.Discard
+
+    def print_plate(self) -> None:
+        """The guided way to a printer: check it, check the filament, send the file."""
+        if not self.result or self.slicer.busy:
+            return
+        materials = []
+        for head in self.model_heads():
+            kinds = self.sidebar.resolved_filament(head).get("filament_type") or [""]
+            materials.append(str(kinds[0]))
+        PrintDialog(self, self.result, materials).exec()
 
     def export(self) -> None:
         if not self.result:

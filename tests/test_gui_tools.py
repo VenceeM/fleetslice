@@ -1,6 +1,7 @@
 """Repair, auto-orient, thumbnails, spools and statistics in the window."""
 
 import os
+import tempfile
 import time
 
 import numpy as np
@@ -260,4 +261,56 @@ def test_found_printer_fills_in_the_add_dialog(application, tmp_path, monkeypatc
     assert (dialog.kind.currentText(), dialog.address.text()) == ("bambu", "192.168.1.50")
     assert dialog.serial.text() == "0309DA1" and dialog.model.currentText() == mini.model
     assert dialog.name.text() == "desk-mini" and "access code" in dialog.message.text()
+    dialog.workers.deleteLater()
+
+
+def test_filament_advice_names_the_slots_to_use():
+    from fleetslice.gui.print_dialog import filament_advice
+
+    loaded = [Filament("PETG"), Filament("PLA"), Filament("PLA"), Filament()]
+    text, usable = filament_advice(["PLA"], loaded, bambu=True)
+    assert usable and "Use slots 2, 3" in text and "Slot 1: PETG" in text
+    text, usable = filament_advice(["ABS"], loaded, bambu=True)
+    assert not usable and "none of the printer's filament is ABS" in text
+    assert filament_advice(["PLA"], [], bambu=True)[1]  # unknown: the person checks
+
+
+def test_print_dialog_checks_then_sends_without_starting(window, application, tmp_path):
+    from fleetslice import config
+    from fleetslice.connectors import Status
+    from fleetslice.gui.print_dialog import PrintDialog
+    from fleetslice.gui.slicing import Result
+
+    sent = []
+
+    class Fake:
+        def status(self):
+            return Status("standby", None, 0.0, ())
+
+        def filaments(self):
+            return [Filament("PETG"), Filament("PLA")]
+
+        def upload(self, path, *, overwrite=False):
+            sent.append((path.name, overwrite))
+            return path.name
+
+        def start(self, name):
+            raise AssertionError("nothing may be started")
+
+    config.save({"mini": config.Printer("moonraker", "http://10.0.0.5:7125")})
+    window.device.monitor.connect_printer = lambda printer: Fake()
+    gcode = tmp_path / "plate.gcode"
+    gcode.write_text("G28\n")
+    result = Result(gcode, None, "plate", ("#FFFFFF",), tempfile.TemporaryDirectory())
+    dialog = PrintDialog(window, result, ["PLA"])
+    pump(application, lambda: dialog.snapshot is not None)
+    assert "Use slot" not in dialog.filament.text() and "Toolhead 2" in dialog.filament.text()
+    assert not dialog.send_button.isEnabled() and "empty" in dialog.message.text()
+    dialog.clear.setChecked(True)
+    assert dialog.send_button.isEnabled()
+    dialog.send()
+    pump(application, lambda: sent)
+    assert sent == [("plate.gcode", False)]
+    pump(application, lambda: "Nothing has started" in dialog.message.text())
+    result.discard()
     dialog.workers.deleteLater()

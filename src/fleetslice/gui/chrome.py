@@ -41,6 +41,7 @@ class Chrome:
             "Save project as…", lambda: self.save_project(ask=True), "Ctrl+Shift+S"
         )
         self.export_action = self._action("Export G-code…", self.export, "Ctrl+E")
+        self.print_action = self._action("Print…", self.print_plate, "Ctrl+P")
         self.engine_action = self._action("Locate Snapmaker Orca…", self.choose_engine)
         self.quit_action = self._action("Quit", self.close, "Ctrl+Q")
         self.undo_action = self._action("Undo", document.undo, key.Undo)
@@ -157,6 +158,8 @@ class Chrome:
         self.slice_button = button("Slice plate", self.slice_or_cancel, "primary", "Ctrl+R")
         self.slice_button.setMinimumWidth(120)
         bar.addWidget(self.slice_button)
+        self.print_button = self._tool(self.print_action, "Print…", "")
+        bar.addWidget(self.print_button)
         self.export_button = self._tool(self.export_action, "Export G-code", "")
         bar.addWidget(self.export_button)
         return top
