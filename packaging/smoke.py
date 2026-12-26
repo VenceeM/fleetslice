@@ -110,7 +110,7 @@ def run(report: Path) -> int:
                 raise RuntimeError(f"window slice: {failures or 'did not finish'}")
             check_gcode(window.result.gcode)
             say(f"window slice on {application.platformName()}: ok")
-            window.set_result(None)
+            window.drop_slices()
     except BaseException:
         say(traceback.format_exc())
         return 1
