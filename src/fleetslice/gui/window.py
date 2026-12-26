@@ -1,5 +1,6 @@
 """The main window: Prepare, Preview and Device, around one plate."""
 
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,8 +15,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fleetslice import checks, cut, engine, paint, presets, scene
+from fleetslice import checks, cut, engine, orders, paint, presets, scene
 from fleetslice.gui import advice, theme
+from fleetslice.gui.business import BusinessWindow
 from fleetslice.gui.chrome import Chrome
 from fleetslice.gui.comfort import Comfort
 from fleetslice.gui.device import DevicePage
@@ -29,6 +31,7 @@ from fleetslice.gui.objects import ObjectPanel
 from fleetslice.gui.paint_mode import PaintMode
 from fleetslice.gui.preview import Preview
 from fleetslice.gui.sidebar import Sidebar
+from fleetslice.gui.simulate import SimulateWindow
 from fleetslice.gui.slicing import Result, Slicer
 from fleetslice.gui.viewport import Viewport
 from fleetslice.gui.widgets import scrolling
@@ -39,13 +42,19 @@ class Window(Comfort, Chrome, Files, Jobs, ModelTools, QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("fleetslice")
+        self.business: BusinessWindow | None = None
+        self.simulation: SimulateWindow | None = None
         self.settings = QSettings("fleetslice", "fleetslice")
         self.settings.setValue("theme", theme.apply(str(self.settings.value("theme", "dark"))))
         self._dress()
         self.resize(1360, 860)
         self.setAcceptDrops(True)
         self.had_saved_settings = presets.load_last() is not None
-        self.result: Result | None = None
+        self.result: Result | None = None  # the shown slice
+        self.slices: dict = {}  # see Jobs
+        self.slicing: tuple | None = None
+        self.queue: list = []
+        self.waiting = None
         self.project_path: Path | None = None
         self._check_cache: dict = {}
         self._check_run = 0
@@ -80,6 +89,7 @@ class Window(Comfort, Chrome, Files, Jobs, ModelTools, QMainWindow):
 
         self.document.changed.connect(self.plate_changed)
         self.document.selection_changed.connect(self.selection_changed)
+        self.document.changed.connect(self.show_plates)
         self.sidebar.changed.connect(self.settings_changed)
         self.sidebar.printer_changed.connect(self.printer_changed)
         self.sidebar.notice.connect(self.say)
@@ -125,6 +135,57 @@ class Window(Comfort, Chrome, Files, Jobs, ModelTools, QMainWindow):
     def profiles(self) -> engine.Profiles | None:
         return self.sidebar.profiles
 
+    def open_simulation(self) -> None:
+        if not self.simulation:
+            self.simulation = SimulateWindow(
+                lambda: self.result and (self.result.paths, self.result.filaments,
+                                         self.result.name),
+                self.sidebar.printer.currentText, self,
+            )
+        self.simulation.refresh()
+        self.simulation.show()
+        self.simulation.raise_()
+
+    def open_business(self) -> None:
+        if not self.business:
+            self.business = BusinessWindow(
+                orders.Book(), lambda: self.document.plate.bed, self.quote_figures,
+                self._show_batch_plates, self,
+            )
+        self.business.orders.refresh()
+        self.business.show()
+        self.business.raise_()
+
+    def quote_figures(self, done: Callable[[list, str], None]) -> None:
+        """Slice what needs it, then give (plate number, grams, hours) for every plate."""
+
+        def finished(problem: str) -> None:
+            figures = []
+            for number, plate in enumerate(self.document.plates, 1):
+                if plate.objects and (found := self.slice_of(plate)):
+                    paths = found.paths
+                    hours = (paths.time_seconds or 0) / 3600
+                    figures.append((number, sum(paths.tool_grams), hours))
+            if not (problem or figures):
+                problem = "Add a model to a plate first."
+            done(figures, problem)
+
+        self.slice_all(finished)
+
+    def _show_batch_plates(self, plates: list[scene.Plate], index: int) -> None:
+        if self.slicer.busy:
+            self.say("Wait for slicing to finish.")
+            return
+        if any(p.objects for p in self.document.plates) and not self._confirm(
+            "Replace the plates in the main window with the name plates?"
+        ):
+            return
+        bed = self.document.plate.bed
+        self.document.set_plates(
+            [scene.Plate(bed, [replace(item) for item in p.objects]) for p in plates], index
+        )
+        self.show_tab(PREPARE)
+
     def load_engine(self, chosen: str | None) -> None:
         try:
             self.sidebar.set_engines(engine.load_engines(chosen))
@@ -146,12 +207,39 @@ class Window(Comfort, Chrome, Files, Jobs, ModelTools, QMainWindow):
             self.settings.setValue("orca", path)
             self.load_engine(path)
 
+    def show_plates(self) -> None:
+        """Bring the plate tabs in line with the document."""
+        bar, count = self.plate_tabs, len(self.document.plates)
+        bar.blockSignals(True)
+        while bar.count() < count:
+            bar.addTab("")
+        while bar.count() > count:
+            bar.removeTab(bar.count() - 1)
+        for index, plate in enumerate(self.document.plates):
+            bar.setTabText(index, f"Plate {index + 1} ({len(plate.objects)})")
+        bar.setCurrentIndex(self.document.index)
+        bar.blockSignals(False)
+        self.remove_plate_button.setEnabled(count > 1)
+        self.slice_all_button.setVisible(count > 1)
+
+    def add_plate(self) -> None:
+        if not self.slicer.busy:
+            self.document.add_plate()
+
+    def remove_plate(self) -> None:
+        if self.slicer.busy:
+            return
+        if not self.document.plate.objects or self._confirm(
+            f"Remove plate {self.document.index + 1} and everything on it?"
+        ):
+            self.document.remove_plate()
+
     def _default_toolhead(self, index: int) -> None:
         self.sidebar.default_toolhead = index + 1
 
     def printer_changed(self) -> None:
         try:
-            self.document.plate.bed = scene.Bed.from_machine(self.sidebar.machine())
+            self.document.set_bed(scene.Bed.from_machine(self.sidebar.machine()))
         except (engine.EngineError, KeyError, ValueError) as error:
             self.say(f"This printer profile cannot be used; choose another. ({error})")
             return
@@ -173,14 +261,15 @@ class Window(Comfort, Chrome, Files, Jobs, ModelTools, QMainWindow):
         colours = self.sidebar.colours
         if self.document.plate.bed.toolheads == 1:  # everything prints in the one filament
             colours = colours[:1] * len(colours)
-        self.view.show_objects(self.document.plate.objects, selected, colours, bad)
+        others = {id(o) for p in self.document.plates for o in p.objects}
+        self.view.show_objects(self.document.plate.objects, selected, colours, bad, others)
 
     def settings_changed(self) -> None:
         self.invalidate("Settings changed. Slice again.")
         self.refresh_scene()
 
     def plate_changed(self) -> None:
-        self.invalidate("The plate changed. Slice again.")
+        self.forget_changed_plates()
         self.refresh_scene()
 
     def selection_changed(self) -> None:
@@ -189,13 +278,12 @@ class Window(Comfort, Chrome, Files, Jobs, ModelTools, QMainWindow):
         self.refresh_scene()
 
     def invalidate(self, reason: str) -> None:
-        """G-code made before a change must not be exported or uploaded by mistake."""
-        if self.slicer.busy:  # it is slicing what was there before the change
-            self.slicer.cancel()
-            self.say(reason)
-            self.update_actions()
-        elif self.result:
-            self.set_result(None)
+        """The settings changed, so no slice of any plate still holds."""
+        busy = self.slicer.busy  # it is slicing what was there before the change
+        if busy:
+            self.stop_slicing(reason)
+        if busy or self.slices:
+            self.drop_slices()
             self.say(reason)
 
     # Scene and warnings
@@ -296,6 +384,8 @@ class Window(Comfort, Chrome, Files, Jobs, ModelTools, QMainWindow):
         self.slice_action.setEnabled(not busy and sliceable)
         self.slice_button.setText("Cancel slicing" if busy else "Slice plate")
         self.slice_button.setEnabled(busy or sliceable)
+        self.slice_all_button.setEnabled(not busy and self.sidebar.ready()
+                                         and self.executable is not None)
         self.tabs.button(PREVIEW).setEnabled(self.result is not None)
         self.tab_actions[PREVIEW].setEnabled(self.result is not None)
         self.sidebar.setEnabled(not busy)
@@ -443,5 +533,5 @@ class Window(Comfort, Chrome, Files, Jobs, ModelTools, QMainWindow):
             except OSError:
                 pass
         self.checker.stop()
-        self.set_result(None)
+        self.drop_slices()
         super().closeEvent(event)

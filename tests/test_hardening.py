@@ -78,8 +78,9 @@ def test_a_change_while_slicing_cancels_the_slice():
     done = []
     window = SimpleNamespace(
         slicer=SimpleNamespace(busy=True, cancel=lambda: done.append("cancel")),
-        say=done.append, update_actions=lambda: None, result=None,
+        say=done.append, slices={}, drop_slices=lambda: None,
     )
+    window.stop_slicing = lambda why: window.slicer.cancel()
     Window.invalidate(window, "changed")
     assert done == ["cancel", "changed"]
 

@@ -12,6 +12,9 @@ _DURATION = re.compile(r"(\d+)\s*([dhms])")
 _SECONDS = {"d": 86400, "h": 3600, "m": 60, "s": 1}
 _TIME = "; estimated printing time (normal mode) = "
 _GRAMS = "; filament used [g] = "
+_COLOURS = "; filament_colour = "
+_COLOUR = re.compile(r"#[0-9A-Fa-f]{6}")
+_WIDTH = 0.42  # mm, where the file does not say
 _BAMBU_TIME = "total estimated time: "
 _MAX_TOOL = 15  # Bambu Lab G-code also sends T255, T1000 and the like, which are not filaments
 # For Bambu Lab printers the engine words these comments differently.
@@ -20,6 +23,7 @@ _BAMBU_COMMENTS = {
     "; FEATURE: ": ";TYPE:",
     "; Z_HEIGHT: ": ";Z:",
     "; LAYER_HEIGHT: ": ";HEIGHT:",
+    "; LINE_WIDTH: ": ";WIDTH:",
 }
 
 
@@ -44,6 +48,13 @@ class Toolpaths:
     time_seconds: int | None = None
     tool_grams: tuple[float, ...] = ()  # one per toolhead
     tool_changes: int = 0
+    widths: np.ndarray = _empty(np.float32)  # mm per segment
+    colours: tuple[str, ...] = ()  # filament colours the file was sliced with
+
+    def heights(self) -> np.ndarray:
+        """Layer thickness under each segment, mm."""
+        counts = np.diff(np.array(self.layer_ends, np.intp), prepend=0)
+        return np.repeat(self.layer_heights, counts)
 
     def segment_range(self, first: int, last: int | None = None) -> tuple[int, int]:
         """Segments of layers first..last (from 1, inclusive); one layer if last is None.
@@ -83,6 +94,9 @@ def parse(text: str) -> Toolpaths:
     """
     points = array("f")
     speeds = array("f")
+    widths = array("f")
+    width = _WIDTH
+    colours: tuple[str, ...] = ()
     tools = array("B")
     kinds: list[str] = []
     layer_ends: list[int] = []
@@ -117,6 +131,11 @@ def parse(text: str) -> Toolpaths:
                         time = line.split(_BAMBU_TIME)[1].split(";")[0].strip()
             if line.startswith(";TYPE:"):
                 kind = line[6:].strip()
+            elif line.startswith(";WIDTH:"):
+                width = float(line[7:])
+            elif line.startswith(_COLOURS):
+                values = (v.strip().strip('"') for v in line[len(_COLOURS) :].split(";"))
+                colours = tuple(v[:7] if _COLOUR.match(v) else "#808080" for v in values)
             elif line.startswith(";LAYER_CHANGE"):
                 if started:
                     end_layer()
@@ -184,6 +203,7 @@ def parse(text: str) -> Toolpaths:
                     points.extend((ax, ay, end_z, bx, by, end_z))
                     kinds.append(kind)
                     speeds.append(feed / 60)
+                    widths.append(width)
                     tools.append(tool)
                 ax, ay = bx, by
         if feed > 0:
@@ -219,6 +239,8 @@ def parse(text: str) -> Toolpaths:
         time_seconds=seconds,
         tool_grams=grams or (),
         tool_changes=changes,
+        widths=np.frombuffer(widths, np.float32),
+        colours=colours,
     )
 
 

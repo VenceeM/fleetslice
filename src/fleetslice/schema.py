@@ -396,7 +396,8 @@ def _build() -> tuple[Setting, ...]:
     section("Support", "Support")
     flag("enable_support", "Support", "0", "Prints removable structure under overhangs.", **own)
     choice("support_type", "Type", "tree(auto)", _named(
-        "tree(auto)=Tree (auto)|normal(auto)=Normal (auto)"),
+        "tree(auto)=Tree (auto)|normal(auto)=Normal (auto)|"
+        "tree(manual)=Tree (painted only)|normal(manual)=Normal (painted only)"),
         "Tree uses less material; normal suits large flat overhangs.", **own)
     choice("support_style", "Style", "default", _named(
         "default=Default|grid=Grid (normal)|snug=Snug (normal)|tree_slim=Slim (tree)|"

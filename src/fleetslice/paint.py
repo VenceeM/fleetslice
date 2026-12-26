@@ -33,6 +33,11 @@ Node = int | tuple
 _LEAVES = ("0", "4", "8", "0C", "1C")
 
 
+def code_for(toolhead: int) -> str:
+    """The code of a whole triangle painted with this toolhead."""
+    return _LEAVES[toolhead]
+
+
 # Geometry and codes. Verified against Snapmaker Orca 2.4.2 by slicing.
 
 def _children(corners: np.ndarray, sides: int, special: int) -> list[np.ndarray]:
@@ -158,12 +163,15 @@ def used(item: PlateObject) -> set[int]:
     count = len(item.triangles)
     painted, plain = 0, False
     heads: set[int] = set()
+    codes = set()  # a painting has few different codes, over very many triangles
     for face, code in item.paint.items():
         if 0 <= face < count:
             painted += 1
-            states = _states(code)
-            heads |= states - {0}
-            plain |= 0 in states
+            codes.add(code)
+    for code in codes:
+        states = _states(code)
+        heads |= states - {0}
+        plain |= 0 in states
     if plain or painted < count:
         heads.add(item.toolhead)
     return heads

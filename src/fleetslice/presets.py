@@ -44,6 +44,7 @@ class Placement:
     paint: Mapping[int, str] = field(default_factory=dict)  # PlateObject.paint
     settings: Mapping[str, str] = field(default_factory=dict)  # PlateObject.settings
     cuts: tuple[cut.Step, ...] = ()  # applied to the model's object, in order
+    plate: int = 0  # counting from 0
 
 
 @dataclass(frozen=True)
@@ -161,6 +162,7 @@ def _placement(fields, models: int) -> Placement:
         {int(face): paint.normalise(code) for face, code in fields.get("paint", {}).items()},
         schema.object_values(fields.get("settings", {})),
         tuple(cut.Step.from_data(step) for step in fields.get("cuts", [])),
+        min(max(int(fields.get("plate", 0)), 0), 99),
     )
     numbers = [placement.x, placement.y, *placement.rotation, *placement.scale]
     if not (

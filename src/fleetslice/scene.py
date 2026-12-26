@@ -153,6 +153,8 @@ class PlateObject:
     paint: Mapping[int, str] = field(default_factory=dict)  # see the paint module
     settings: Mapping[str, str] = field(default_factory=dict)  # own process settings
     cuts: tuple = ()  # cut.Step, in the order made; triangles already reflect them
+    # Painted support as (triangles it was painted on, codes): void once the mesh is replaced.
+    supports: tuple | None = field(default=None, repr=False)
     _cache: tuple | None = field(default=None, repr=False)
     _adjacency: tuple | None = field(default=None, repr=False)
 
@@ -243,16 +245,22 @@ class Plate:
 
     # Editing
 
-    def load(self, path: Path, toolhead: int = 1) -> list[PlateObject]:
-        """Add everything in a model file, keeping the file's layout when it fits."""
+    def load(
+        self, path: Path, toolhead: int = 1, parts: list | None = None
+    ) -> list[PlateObject]:
+        """Add everything in a model file, keeping the file's layout when it fits.
+
+        parts limits this to some of the file's objects, as (number in the file, mesh.Part).
+        """
         added = []
-        for number, part in enumerate(mesh.load(path)):
+        for number, part in parts if parts is not None else enumerate(mesh.load(path)):
             low, high = part.triangles.min(axis=(0, 1)), part.triangles.max(axis=(0, 1))
             saved = part.toolhead if part.toolhead in range(1, TOOLHEADS + 1) else None
             added.append(PlateObject(
                 part.name, part.triangles, float(low[0] + high[0]) / 2,
                 float(low[1] + high[1]) / 2, toolhead=saved or toolhead,
                 source=(path.resolve(), number), paint=part.paint,
+                supports=(part.triangles, part.supports) if part.supports else None,
             ))
         boxes = [o.bounds() for o in added]
         shift_x = self.bed.centre[0] - (min(b.x0 for b in boxes) + max(b.x1 for b in boxes)) / 2
@@ -451,8 +459,14 @@ def export_3mf(plate: Plate, path: Path) -> None:
         codes = item.paint
         if sum(item.mirrored) % 2:  # placed() reversed each triangle to keep it facing out
             codes = {face: paint.mirrored_code(code) for face, code in codes.items()}
+        held = {}
+        if item.supports and item.supports[0] is item.triangles:
+            held = item.supports[1]
+            if sum(item.mirrored) % 2:
+                held = {face: paint.mirrored_code(code) for face, code in held.items()}
         faces = "".join(
             f'<triangle v1="{a}" v2="{b}" v3="{c}"'
+            + (f' paint_supports="{held[face]}"' if face in held else "")
             + (f' paint_color="{codes[face]}"/>' if face in codes else "/>")
             for face, (a, b, c) in enumerate(index.reshape(-1, 3).tolist())
         )

@@ -35,7 +35,10 @@ class Files:
                 self.open_project(path)
                 return
             try:
-                added += self.document.add_file(path, self.objects.default_toolhead)
+                parts = mesh.load(path)  # read once: large projects take seconds
+                if path.suffix.lower() == ".3mf":
+                    self.adopt_project(path, parts)
+                added += self.document.add_file(path, self.objects.default_toolhead, parts)
             except (mesh.MeshError, OSError) as error:
                 failed.append(f"Could not add {path.name}: {error}.")
             else:
@@ -50,6 +53,26 @@ class Files:
                 self.auto_prepare()
         if failed:
             self.say(" ".join(failed))
+
+    def adopt_project(self, path: Path, parts: list) -> None:
+        """Before adding a slicer project: a printer that holds it, its colours and supports.
+
+        Only on an empty window, so that nothing already set up is changed.
+        """
+        info = mesh.project_info(path)
+        if any(p.objects for p in self.document.plates) or not (self.sidebar.ready()):
+            return
+        if not (info.colours or info.process):
+            return
+        used = {p.toolhead or 1 for p in parts}
+        several = len(used) > 1 or any(p.paint for p in parts)
+        u1 = self.sidebar.printer.findText("Snapmaker U1 (0.4 nozzle)")
+        if several and self.document.plate.bed.toolheads == 1 and u1 >= 0:
+            self.sidebar.printer.setCurrentIndex(u1)
+        for index, colour in enumerate(info.colours[: len(self.sidebar.colours)]):
+            self.sidebar.set_colour(index, colour)
+        if info.process:
+            self.sidebar.apply(info.process)
 
     def dragEnterEvent(self, event) -> None:
         urls = event.mimeData().urls()
@@ -68,7 +91,7 @@ class Files:
         self.recent_changed()
 
     def new_plate(self) -> None:
-        self.document.clear()
+        self.document.new()
         self.project_path = None
         self.mark_saved()
         self.say("New plate. Undo brings the objects back.")

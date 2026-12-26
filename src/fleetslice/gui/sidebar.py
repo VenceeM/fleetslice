@@ -405,6 +405,11 @@ class Sidebar(QWidget):
             self._paint(index)
             self._edited()
 
+    def set_colour(self, index: int, colour: str) -> None:
+        self.colours[index] = QColor(colour).name()
+        self._paint(index)
+        self._edited()
+
     def _paint(self, index: int) -> None:
         self.swatches[index].setStyleSheet(swatch_style(self.colours[index]))
 

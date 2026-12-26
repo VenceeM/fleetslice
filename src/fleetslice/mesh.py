@@ -1,9 +1,12 @@
 """Read STL, OBJ and 3MF models as triangles shaped (faces, 3 corners, xyz), in mm."""
 
+import json
 import lzma
+import re
 import zipfile
 import zlib
 from dataclasses import dataclass, field
+from operator import itemgetter
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -17,6 +20,14 @@ _PRODUCTION_PATH = "{http://schemas.microsoft.com/3dmanufacturing/production/201
 _MAIN_MODEL = "3D/3dmodel.model"
 # Painted toolheads, as written by Orca/Bambu and by PrusaSlicer.
 _PAINT = ("paint_color", "{http://schemas.slic3r.org/3mf/2017/06}mmu_segmentation")
+_SUPPORTS = ("paint_supports", "{http://schemas.slic3r.org/3mf/2017/06}custom_supports")
+# What decides how strong a print is and whether it comes off whole; speeds stay the printer's.
+_KEPT_SETTINGS = (
+    "layer_height", "wall_loops", "sparse_infill_density", "sparse_infill_pattern",
+    "top_shell_layers", "bottom_shell_layers", "brim_type", "brim_width", "enable_support",
+    "support_type", "support_style",
+)
+_XYZ, _CORNERS = itemgetter("x", "y", "z"), itemgetter("v1", "v2", "v3")
 _UNITS = {"micron": 0.001, "millimeter": 1, "centimeter": 10,
           "inch": 25.4, "foot": 304.8, "meter": 1000}
 
@@ -40,6 +51,36 @@ class Part:
     triangles: np.ndarray
     toolhead: int | None = None  # as saved in an Orca/Bambu 3MF
     paint: dict[int, str] = field(default_factory=dict)  # triangle number to paint code
+    supports: dict[int, str] = field(default_factory=dict)  # painted support, likewise
+    plate: int = 0  # which plate of an Orca/Bambu project, counting from 0
+
+
+@dataclass(frozen=True)
+class ProjectInfo:
+    """What an Orca/Bambu 3MF says about how it is meant to be printed."""
+
+    colours: tuple[str, ...] = ()  # one per filament
+    process: dict[str, str] = field(default_factory=dict)  # see _KEPT_SETTINGS
+
+
+def project_info(path: Path) -> ProjectInfo:
+    """Nothing is claimed for a file that does not say, or cannot be read."""
+    if path.suffix.lower() != ".3mf":
+        return ProjectInfo()
+    try:
+        with zipfile.ZipFile(path) as archive:
+            entry = archive.getinfo("Metadata/project_settings.config")
+            if entry.file_size > 10_000_000:
+                return ProjectInfo()
+            data = json.loads(archive.read(entry))
+        colours = tuple(
+            c[:7] for c in data.get("filament_colour", []) if re.match(r"#[0-9A-Fa-f]{6}", str(c))
+        )
+        process = {key: data[key] for key in _KEPT_SETTINGS if isinstance(data.get(key), str)}
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, zipfile.BadZipFile,
+            zlib.error, RuntimeError):
+        return ProjectInfo()
+    return ProjectInfo(colours, process)
 
 
 def load(path: Path) -> list[Part]:
@@ -120,11 +161,13 @@ def _matrix(text: str | None) -> np.ndarray:
     return matrix
 
 
-def _paint_codes(elements: list, flipped: bool) -> dict[int, str]:
+def _paint_codes(elements: list, flipped: bool, names: tuple = _PAINT) -> dict[int, str]:
     """Painting of a mesh's triangles. A code that cannot be read is left unpainted."""
     codes = {}
     for face, element in enumerate(elements):
-        text = element.get(_PAINT[0]) or element.get(_PAINT[1])
+        if len(element.attrib) <= 3:  # only the three corners, as almost every triangle
+            continue
+        text = element.get(names[0]) or element.get(names[1])
         if text:
             try:
                 code = paint.normalise(text)
@@ -134,21 +177,28 @@ def _paint_codes(elements: list, flipped: bool) -> dict[int, str]:
     return {face: code for face, code in codes.items() if code != "0"}
 
 
-def _orca_settings(archive: zipfile.ZipFile) -> dict[str, tuple[dict, set[str]]]:
-    """Object id to (its metadata, ids of parts that are not printed geometry)."""
-    try:
-        root = ElementTree.fromstring(archive.read("Metadata/model_settings.config"))
-    except KeyError:
-        return {}
+def _metadata(node) -> dict:
+    return {m.get("key"): m.get("value") for m in node.findall("metadata")}
 
-    def metadata(node) -> dict:
-        return {m.get("key"): m.get("value") for m in node.findall("metadata")}
 
+def _orca_plates(root) -> dict[tuple[str, int], int]:
+    """(object id, which copy of it) to the number of its plate, counting from 0."""
+    found: dict[tuple[str, int], int] = {}
+    for number, plate in enumerate(root.findall("plate")):
+        for instance in plate.findall("model_instance"):
+            data = _metadata(instance)
+            found[data.get("object_id"), int(data.get("instance_id") or 0)] = number
+    return found
+
+
+def _orca_settings(root) -> dict[str, tuple[dict, set[str], dict[str, int]]]:
+    """Object id to (its metadata, ids of parts that are not printed, toolhead of each part)."""
     return {
         node.get("id"): (
-            metadata(node),
+            _metadata(node),
             {p.get("id") for p in node.findall("part")
              if p.get("subtype", "normal_part") != "normal_part"},
+            {p.get("id"): int(_metadata(p).get("extruder") or 0) for p in node.findall("part")},
         )
         for node in root.findall("object")
     }
@@ -189,12 +239,10 @@ def _read_3mf(archive: zipfile.ZipFile, path: Path) -> list[Part]:
         mesh_node = node.find(f"{_CORE}mesh")
         if mesh_node is not None:
             points = np.array(
-                [[v.get(a) for a in "xyz"] for v in mesh_node.iter(f"{_CORE}vertex")], float
+                [_XYZ(v.attrib) for v in mesh_node.iter(f"{_CORE}vertex")], float
             ).reshape(-1, 3)
             elements = list(mesh_node.iter(f"{_CORE}triangle"))
-            faces = np.array(
-                [[t.get(a) for a in ("v1", "v2", "v3")] for t in elements], np.int64
-            ).reshape(-1, 3)
+            faces = np.array([_CORNERS(t.attrib) for t in elements], np.int64).reshape(-1, 3)
             if len(faces) and faces.min() < 0:
                 raise IndexError("negative vertex index")
             budget -= len(faces)
@@ -203,7 +251,8 @@ def _read_3mf(archive: zipfile.ZipFile, path: Path) -> list[Part]:
             triangles = (points @ matrix[:3, :3] + matrix[3, :3])[faces]
             # A mirroring transform turns faces inside out unless the winding flips too.
             flipped = np.linalg.det(matrix[:3, :3]) < 0
-            yield triangles[:, ::-1] if flipped else triangles, _paint_codes(elements, flipped)
+            yield (triangles[:, ::-1] if flipped else triangles, _paint_codes(elements, flipped),
+                   _paint_codes(elements, flipped, _SUPPORTS), object_id)
         for component in node.iter(f"{_CORE}component"):
             if component.get("objectid") in skip:
                 continue
@@ -215,24 +264,37 @@ def _read_3mf(archive: zipfile.ZipFile, path: Path) -> list[Part]:
 
     root = model(_MAIN_MODEL)[0]
     scale = _UNITS[root.get("unit", "millimeter")]
-    settings = _orca_settings(archive)
+    try:
+        config = ElementTree.fromstring(archive.read("Metadata/model_settings.config"))
+    except KeyError:
+        config = ElementTree.Element("config")
+    settings, plates = _orca_settings(config), _orca_plates(config)
+    copies: dict[str, int] = {}
     parts = []
     for item in root.findall(f"{_CORE}build/{_CORE}item"):
+        object_id = item.get("objectid")
+        copy = copies.get(object_id, 0)
+        copies[object_id] = copy + 1
         if item.get("printable") == "0":
             continue
-        object_id = item.get("objectid")
-        metadata, skip = settings.get(object_id, ({}, set()))
+        metadata, skip, part_heads = settings.get(object_id, ({}, set(), {}))
         found = list(meshes(_MAIN_MODEL, object_id, _matrix(item.get("transform")), skip, 0))
         if not found:
             continue
-        codes, offset = {}, 0
-        for piece, painted in found:
-            codes |= {offset + face: code for face, code in painted.items()}
-            offset += len(piece)
-        triangles = (np.concatenate([piece for piece, _ in found]) * scale).astype(np.float32)
-        name = metadata.get("name") or model(_MAIN_MODEL)[1][object_id].get("name") or path.stem
         extruder = int(metadata.get("extruder") or 0)
-        parts.append(Part(name, _checked(triangles, path), extruder or None, codes))
+        codes, supports, offset = {}, {}, 0
+        for piece, painted, supported, part_id in found:
+            head = part_heads.get(part_id, 0)
+            if head in range(1, paint.TOOLHEADS + 1) and head != (extruder or 1):
+                # A part in its own filament, such as lettering, keeps it as painting.
+                codes |= dict.fromkeys(range(offset, offset + len(piece)), paint.code_for(head))
+            codes |= {offset + face: code for face, code in painted.items()}
+            supports |= {offset + face: code for face, code in supported.items()}
+            offset += len(piece)
+        triangles = (np.concatenate([piece for piece, *_ in found]) * scale).astype(np.float32)
+        name = metadata.get("name") or model(_MAIN_MODEL)[1][object_id].get("name") or path.stem
+        parts.append(Part(name, _checked(triangles, path), extruder or None, codes, supports,
+                          plates.get((object_id, copy), 0)))
     if not parts:
         raise MeshError(f"{path.name} contains no printable objects")
     return parts

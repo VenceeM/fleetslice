@@ -2,6 +2,13 @@
 printer. Printer features were tested only against simulated printers. Check every preview, and
 stay with your printer for the first prints.
 
+New in 0.4.0:
+
+- **Plates:** several plates in one window, each keeping its own slice, with **Slice all plates**.
+  Orca and Bambu projects keep their plates, part colours and painted supports.
+- **Business:** orders, quotes totalled over all plates, and named items made from a list.
+- **Simulate:** watch a sliced print being built on a model of your printer.
+
 Each download includes Fleetslice, Python, Qt, Snapmaker Orca 2.4.2 and, for Bambu Lab printers,
 OrcaSlicer 2.4.2, with their printer profiles. There is nothing else to install.
 

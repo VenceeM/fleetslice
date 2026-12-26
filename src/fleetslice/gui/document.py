@@ -18,11 +18,58 @@ class Document(QObject):
 
     def __init__(self) -> None:
         super().__init__()
-        self.plate = scene.Plate()
+        self.plates = [scene.Plate()]
+        self.index = 0  # the plate being edited
         self.selected: scene.PlateObject | None = None
-        self._undo: list[tuple] = []
-        self._redo: list[tuple] = []
+        self._histories: list[tuple[list, list]] = [([], [])]  # undo and redo of each plate
+        self._undo, self._redo = self._histories[0]
         self._before: tuple | None = None
+
+    # Plates
+
+    @property
+    def plate(self) -> scene.Plate:
+        return self.plates[self.index]
+
+    def switch(self, index: int) -> None:
+        if not 0 <= index < len(self.plates):
+            return
+        self._histories[self.index] = self._undo, self._redo
+        self.index, self.selected, self._before = index, None, None
+        self._undo, self._redo = self._histories[index]
+        self.changed.emit()
+        self.selection_changed.emit()
+
+    def add_plate(self) -> None:
+        self.plates.append(scene.Plate(self.plate.bed))
+        self._histories.append(([], []))
+        self.switch(len(self.plates) - 1)
+
+    def remove_plate(self) -> None:
+        """Take away the current plate; the only one is emptied instead."""
+        if len(self.plates) == 1:
+            self.clear()
+            return
+        del self.plates[self.index], self._histories[self.index]
+        self.index = min(self.index, len(self.plates) - 1)
+        self.selected, self._before = None, None
+        self._undo, self._redo = self._histories[self.index]
+        self.changed.emit()
+        self.selection_changed.emit()
+
+    def set_plates(self, plates: list[scene.Plate], index: int = 0) -> None:
+        """Replace all the plates."""
+        self.plates = plates or [scene.Plate(self.plate.bed)]
+        self._histories = [([], []) for _ in self.plates]
+        self.index = min(max(index, 0), len(self.plates) - 1)
+        self.selected, self._before = None, None
+        self._undo, self._redo = self._histories[self.index]
+        self.changed.emit()
+        self.selection_changed.emit()
+
+    def set_bed(self, bed: scene.Bed) -> None:
+        for plate in self.plates:
+            plate.bed = bed
 
     # Selection
 
@@ -94,11 +141,29 @@ class Document(QObject):
 
     # Editing
 
-    def add_file(self, path: Path, toolhead: int = 1) -> list[scene.PlateObject]:
-        """Raises mesh.MeshError or OSError."""
-        with self.editing() as plate:
-            added = plate.load(path, toolhead)
-        self.select(added[-1])
+    def add_file(
+        self, path: Path, toolhead: int = 1, parts: list | None = None
+    ) -> list[scene.PlateObject]:
+        """Add a model, or each plate of a project to a plate of its own.
+
+        Raises mesh.MeshError or OSError.
+        """
+        groups: dict[int, list] = {}
+        for number, part in enumerate(parts or mesh.load(path)):
+            groups.setdefault(part.plate, []).append((number, part))
+        if len(groups) == 1:
+            with self.editing() as plate:
+                added = plate.load(path, toolhead, next(iter(groups.values())))
+            self.select(added[-1])
+            return added
+        added, first = [], None
+        for key in sorted(groups):
+            if self.plate.objects:
+                self.add_plate()
+            first = self.index if first is None else first
+            with self.editing() as plate:
+                added += plate.load(path, toolhead, groups[key])
+        self.switch(first)
         return added
 
     def duplicate(self) -> None:
@@ -115,6 +180,13 @@ class Document(QObject):
     def clear(self) -> None:
         with self.editing() as plate:
             plate.objects = []
+
+    def new(self) -> None:
+        """Back to one empty plate; a lone plate's objects can still be undone."""
+        if len(self.plates) == 1:
+            self.clear()
+        else:
+            self.set_plates([scene.Plate(self.plate.bed)])
 
     def move(self, x: float, y: float) -> None:
         if self.selected:
@@ -149,7 +221,7 @@ class Document(QObject):
     def project(self, settings: presets.Preset) -> presets.Project:
         models: list[Path] = []
         placements = []
-        for item in self.plate.objects:
+        for number, item in ((n, o) for n, p in enumerate(self.plates) for o in p.objects):
             if item.source is None:
                 continue
             path, part = item.source
@@ -158,7 +230,7 @@ class Document(QObject):
             placements.append(presets.Placement(
                 models.index(path), part, item.name, item.x, item.y,
                 item.rotation, item.scale, item.mirrored, item.toolhead, item.paint,
-                item.settings, item.cuts,
+                item.settings, item.cuts, number,
             ))
         return presets.Project(settings, tuple(models), tuple(placements))
 
@@ -171,25 +243,29 @@ class Document(QObject):
                 parts[number] = mesh.load(path)
             except (mesh.MeshError, OSError) as error:
                 problems.append(f"{path.name}: {error}")
-        with self.editing() as plate:
-            plate.objects = []
-            if not project.objects:
-                for number in parts:
-                    plate.load(project.models[number])
-            for p in project.objects:
-                if p.part >= len(parts.get(p.model, [])):
-                    problems.append(f"{p.name} is missing")
-                    continue
-                try:
-                    triangles = cut.replay(parts[p.model][p.part].triangles, p.cuts)
-                except cut.CutError as error:
-                    problems.append(f"{p.name} could not be cut again: {error}")
-                    continue
-                codes = {face: code for face, code in p.paint.items() if face < len(triangles)}
-                if len(codes) != len(p.paint):
-                    problems.append(f"some painting of {p.name} no longer fits its model")
-                plate.objects.append(scene.PlateObject(
-                    p.name, triangles, p.x, p.y, p.rotation, p.scale, p.mirrored, p.toolhead,
-                    (project.models[p.model].resolve(), p.part), codes, dict(p.settings), p.cuts,
-                ))
+        count = 1 + max((p.plate for p in project.objects), default=0)
+        self.set_plates([scene.Plate(self.plate.bed) for _ in range(count)])
+        if not project.objects:
+            for number in parts:
+                self.plate.load(project.models[number])
+        for p in project.objects:
+            if p.part >= len(parts.get(p.model, [])):
+                problems.append(f"{p.name} is missing")
+                continue
+            part = parts[p.model][p.part]
+            try:
+                triangles = cut.replay(part.triangles, p.cuts)
+            except cut.CutError as error:
+                problems.append(f"{p.name} could not be cut again: {error}")
+                continue
+            codes = {face: code for face, code in p.paint.items() if face < len(triangles)}
+            if len(codes) != len(p.paint):
+                problems.append(f"some painting of {p.name} no longer fits its model")
+            held = (triangles, part.supports) if part.supports and not p.cuts else None
+            self.plates[p.plate].objects.append(scene.PlateObject(
+                p.name, triangles, p.x, p.y, p.rotation, p.scale, p.mirrored, p.toolhead,
+                (project.models[p.model].resolve(), p.part), codes, dict(p.settings), p.cuts,
+                supports=held,
+            ))
+        self.changed.emit()
         return problems

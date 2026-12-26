@@ -124,12 +124,19 @@ class Viewport(gl.GLViewWidget):
         selected: scene.PlateObject | None,
         colours: list[str],
         bad: set[int],
+        keep: set[int] = frozenset(),
     ) -> None:
-        """colours holds one filament colour per toolhead; bad holds ids of misplaced objects."""
+        """colours holds one filament colour per toolhead; bad holds ids of misplaced objects.
+
+        keep holds ids of objects on other plates, whose models stay ready but hidden.
+        """
         self.objects = objects
-        stale = set(self._meshes) - {id(item) for item in objects}
-        for key in stale:
-            self.removeItem(self._meshes.pop(key)[1])
+        shown = {id(item) for item in objects}
+        for key in set(self._meshes) - shown:
+            if key in keep:
+                self._meshes[key][1].setVisible(False)
+            else:
+                self.removeItem(self._meshes.pop(key)[1])
         for item in objects:
             colour = colours[(item.toolhead - 1) % len(colours)]
             chosen, wrong = item is selected, id(item) in bad

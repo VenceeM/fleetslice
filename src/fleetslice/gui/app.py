@@ -3,12 +3,15 @@
 import sys
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from fleetslice.gui.window import Window
 
 
 def main() -> int:
+    # The Simulate window has a 3D view of its own, which needs the main one's shaders.
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     application = QApplication(sys.argv)
     application.setStyle("Fusion")
     window = Window()

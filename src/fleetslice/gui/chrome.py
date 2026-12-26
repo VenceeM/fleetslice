@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QMessageBox,
+    QTabBar,
     QVBoxLayout,
     QWidget,
 )
@@ -71,6 +72,8 @@ class Chrome:
         self.orient_action = self._action(
             "Auto-orient: best side down", self.auto_orient_selected, "T"
         )
+        self.simulate_action = self._action("Simulate printing…", self.open_simulation, "Ctrl+I")
+        self.business_action = self._action("Business…", self.open_business, "Ctrl+B")
         self.spools_action = self._action("Filament spools", lambda: self.show_device("Spools"))
         self.statistics_action = self._action(
             "Print statistics", lambda: self.show_device("Statistics")
@@ -141,6 +144,8 @@ class Chrome:
             self.simple_action, self.light_action, self.auto_action, None,
             self.spools_action, self.statistics_action,
         ]))
+        bar.addWidget(self._tool(self.business_action, "Business"))
+        bar.addWidget(self._tool(self.simulate_action, "Simulate"))
         bar.addWidget(self._menu("Calibration ▾", [self.tower_action]))
         bar.addWidget(self._menu("Help ▾", [
             self.start_action, self.setup_action, self.shortcuts_action,
@@ -188,6 +193,27 @@ class Chrome:
         bar.addWidget(self._tool(self.view_action, "Reset view"))
         return holder
 
+    def _plate_bar(self) -> QWidget:
+        holder = QWidget()
+        row = QHBoxLayout(holder)
+        row.setContentsMargins(8, 2, 8, 2)
+        self.plate_tabs = QTabBar()
+        self.plate_tabs.setExpanding(False)
+        self.plate_tabs.setDrawBase(False)
+        self.plate_tabs.addTab("Plate 1 (0)")
+        self.plate_tabs.currentChanged.connect(lambda i: self.document.switch(i))
+        row.addWidget(self.plate_tabs)
+        row.addWidget(button("+ Add plate", self.add_plate, "flat"))
+        self.remove_plate_button = button("Remove plate", self.remove_plate, "flat")
+        self.remove_plate_button.setEnabled(False)
+        row.addWidget(self.remove_plate_button)
+        self.slice_all_button = button("Slice all plates", lambda: self.slice_all(), "flat")
+        self.slice_all_button.setVisible(False)
+        row.addWidget(self.slice_all_button)
+        row.addStretch()
+        self.plate_holder = holder
+        return holder
+
     def _workspace(self) -> QWidget:
         page = QWidget()
         row = QHBoxLayout(page)
@@ -197,6 +223,7 @@ class Chrome:
         stage = QVBoxLayout()
         stage.setSpacing(0)
         stage.addWidget(self._view_bar())
+        stage.addWidget(self._plate_bar())
         stage.addWidget(self.paint_mode)
         stage.addWidget(self.view, 1)
         stage.addWidget(self.notices)

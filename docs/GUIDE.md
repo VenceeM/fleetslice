@@ -247,3 +247,48 @@ HTTP unless you give an `https://` address, so keep printers off the internet.
 
 A new printer brand is one module in `src/fleetslice/connectors/` that implements `Connector`,
 plus an entry in `CONNECTORS`. The window lives in `src/fleetslice/gui/`.
+
+## Business window
+
+Open it with **Business** in the top bar (Ctrl+B).
+
+- **Orders:** customer, item, quantity, pieces printed, due date, status, price and payments.
+  Overdue dates are red. Printed counts are entered by hand; the queue does not update them.
+  Kept in `business.json` in the settings folder. Export to CSV for a spreadsheet.
+- **Quote:** set your own rates, add the grams and time of each sliced plate, and save a PDF for
+  the customer (it shows no costs or markup). The starting rates are examples.
+- **Name batch:** pick a model with a flat top face and paste names. Each gets raised lettering,
+  one piece colour to a plate, sized for the selected printer. On the U1 the lettering is painted
+  with a second toolhead; on Bambu Lab printers it prints in the piece's colour. Open a plate in
+  the main window, choose the filaments there as the plate list says, then slice.
+
+```text
+Color: purple
+1) Maria
+2) Jo
+Ben - yellow, black x2
+```
+
+## Simulate window
+
+Open it with **Simulate** in the top bar (Ctrl+I). It plays the sliced plate, or any G-code file
+you open, on a moving model of a saved printer: the U1 with its four heads, the A1 mini with its
+sliding bed. Choose the speed, pause, or drag the slider to any moment.
+
+It is drawn from the file, not from the real printer, and the printer models are drawn after the
+makers' pictures, not from their CAD. **Hide case** shows the inside.
+Printed lines are drawn at their real width and layer height in the file's filament colours;
+**Close-up** looks at the print itself.
+Travel moves and heating are not shown. Very big jobs hide the infill of finished layers.
+
+## Plates
+
+The tabs above the 3D view are plates. **+ Add plate** starts another; each is sliced and
+exported on its own. Adding an Orca or Bambu project with several plates keeps them apart, along
+with its painted supports and part colours. Into an empty window it also brings the file's
+filament colours and strength and support settings, and picks the Snapmaker U1 if the file
+needs more than one colour.
+
+Each plate keeps its own slice until that plate or the settings change. **Slice all plates**
+does the ones that still need it. In **Business → Quote**, **Get grams and time from all plates**
+slices them and totals them. Set the quantity yourself: it counts items, not plates.
